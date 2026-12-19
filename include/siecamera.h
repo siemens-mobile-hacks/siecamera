@@ -192,6 +192,55 @@ size_t siecamera_bmp_size(const struct siecamera_image *im);
 int siecamera_bmp(
         const struct siecamera_image *im, siecamera_write_fn write, void *ctx, void *work);
 
+/* --- Fragmented MP4 ------------------------------------------------------------------------- */
+
+#define SIECAMERA_MP4_VIDEO_TIMESCALE  90000
+#define SIECAMERA_MP4_FRAGMENT_SAMPLES 64
+#define SIECAMERA_MP4_HEADER_MAX       2048
+
+struct siecamera_mp4_config {
+	uint16_t width, height, fps;
+	uint32_t video_bitrate;      /* bits a second, for esds */
+	const uint8_t *video_config; /* MPEG-4 Part 2: VOS, VO and VOL headers (at most 64 bytes) */
+	size_t video_config_len;
+	bool audio; /* an AAC track */
+	uint32_t sample_rate, audio_bitrate;
+	uint16_t channels;
+	const uint8_t *audio_config; /* AudioSpecificConfig (at most 16 bytes) */
+	size_t audio_config_len;
+};
+
+struct siecamera_mp4_sample {
+	uint32_t size, duration;
+	bool key;
+};
+
+struct siecamera_mp4 {
+	struct siecamera_mp4_config config;
+	siecamera_write_fn write;
+	void *ctx;
+	uint8_t *buf;
+	size_t cap, audio_cap, used, bytes[2];
+	unsigned count[2];
+	uint32_t sequence;
+	uint64_t decode_time[2], written;
+	bool written_key;
+	struct siecamera_mp4_sample samples[2][SIECAMERA_MP4_FRAGMENT_SAMPLES];
+};
+
+/* Writes ftyp and moov. buf (cap bytes, at least SIECAMERA_MP4_HEADER_MAX + 4096) holds one
+   fragment: the video's samples, an eighth of it the sound's. */
+int siecamera_mp4_begin(struct siecamera_mp4 *m, const struct siecamera_mp4_config *c,
+        siecamera_write_fn write, void *ctx, uint8_t *buf, size_t cap);
+/* A video sample (one VOP); duration in SIECAMERA_MP4_VIDEO_TIMESCALE units. A key frame starts a
+   new fragment; the first sample must be one. */
+int siecamera_mp4_video(
+        struct siecamera_mp4 *m, const void *data, size_t n, uint32_t duration, bool key);
+/* A sound sample (one raw AAC frame); duration in samples. */
+int siecamera_mp4_audio(struct siecamera_mp4 *m, const void *data, size_t n, uint32_t duration);
+/* Writes the samples held as one moof + mdat (also at the end of a recording). */
+int siecamera_mp4_flush(struct siecamera_mp4 *m);
+
 /* --- Raw dumps ------------------------------------------------------------------------------ */
 
 #define SIECAMERA_DUMP_MAGIC      "SCAMRAW1"

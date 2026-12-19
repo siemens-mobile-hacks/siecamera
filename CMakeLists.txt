@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.16)
 project(siecamera C)
 
 set(SIECAMERA_SOURCES src/siecamera_cif.c src/siecamera_sensor.c src/siecamera_frame.c src/siecamera_jpeg.c
-	src/siecamera_bmp.c)
+	src/siecamera_bmp.c src/siecamera_mp4.c)
 add_library(siecamera STATIC ${SIECAMERA_SOURCES})
 target_include_directories(siecamera PUBLIC include)
 set_target_properties(siecamera PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON)
@@ -26,6 +26,14 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 		add_test(NAME siecamera.jpeg_decode
 			COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_jpeg.py" "${JPEGS}")
 		set_tests_properties(siecamera.jpeg_decode PROPERTIES DEPENDS siecamera SKIP_RETURN_CODE 77)
+		add_executable(mp4mux tests/mp4mux.c ${SIECAMERA_SOURCES})
+		target_include_directories(mp4mux PRIVATE include)
+		target_compile_options(mp4mux PRIVATE -g -O1 -Wall -Wextra -Werror -UNDEBUG ${SANITIZE})
+		target_link_options(mp4mux PRIVATE ${SANITIZE})
+		add_test(NAME siecamera.mp4
+			COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_mp4.py"
+			$<TARGET_FILE:mp4mux> "${CMAKE_CURRENT_BINARY_DIR}/mp4")
+		set_tests_properties(siecamera.mp4 PROPERTIES SKIP_RETURN_CODE 77)
 		add_test(NAME siecamera.raw_tool
 			COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_raw_tool.py")
 		set_tests_properties(siecamera.raw_tool PROPERTIES SKIP_RETURN_CODE 77)
