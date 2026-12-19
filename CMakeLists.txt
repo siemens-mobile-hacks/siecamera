@@ -2,7 +2,8 @@
 cmake_minimum_required(VERSION 3.16)
 project(siecamera C)
 
-set(SIECAMERA_SOURCES src/siecamera_cif.c src/siecamera_sensor.c src/siecamera_frame.c src/siecamera_jpeg.c)
+set(SIECAMERA_SOURCES src/siecamera_cif.c src/siecamera_sensor.c src/siecamera_frame.c src/siecamera_jpeg.c
+	src/siecamera_bmp.c)
 add_library(siecamera STATIC ${SIECAMERA_SOURCES})
 target_include_directories(siecamera PUBLIC include)
 set_target_properties(siecamera PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON)

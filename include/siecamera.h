@@ -179,6 +179,19 @@ size_t siecamera_jpeg_work(const struct siecamera_image *im);
 int siecamera_jpeg(const struct siecamera_image *im, unsigned quality, siecamera_write_fn write,
         void *ctx, void *work);
 
+/* --- BMP ------------------------------------------------------------------------------------ */
+
+#define SIECAMERA_BMP_HEADER 54
+
+/* Work memory for siecamera_bmp: two rows of BGR and one row pair's samples. */
+size_t siecamera_bmp_work(const struct siecamera_image *im);
+/* The file's length. */
+size_t siecamera_bmp_size(const struct siecamera_image *im);
+/* A 24-bit bottom-up BMP (BITMAPINFOHEADER, rows padded to 4 bytes), written through write: the
+   header, then two rows at a time from the bottom. The first error of write is returned. */
+int siecamera_bmp(
+        const struct siecamera_image *im, siecamera_write_fn write, void *ctx, void *work);
+
 /* --- Raw dumps ------------------------------------------------------------------------------ */
 
 #define SIECAMERA_DUMP_MAGIC      "SCAMRAW1"

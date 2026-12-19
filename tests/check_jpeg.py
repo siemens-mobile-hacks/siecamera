@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Decodes the JPEGs test_siecamera wrote and compares them with its reference pictures.
+"""Decodes the JPEGs and BMPs test_siecamera wrote and compares them with its reference pictures.
 
 python3 tests/check_jpeg.py DIR    (needs Pillow; exits 77, "skipped", without it)
 """
@@ -40,6 +40,17 @@ def main():
         print(f'{name}: {jpeg.size[0]}x{jpeg.size[1]} {(folder / (name + ".jpg")).stat().st_size} '
               f'bytes, {db:.1f} dB (floor {floor})')
         assert db >= floor, name
+    bmps = sorted(p.stem for p in folder.glob('*.bmp'))
+    assert len(bmps) >= 6, bmps
+    for name in bmps:
+        bmp = Image.open(folder / f'{name}.bmp')
+        bmp.load()
+        ref = Image.open(folder / f'{name}-bmp.ppm').convert('RGB')
+        assert bmp.format == 'BMP' and bmp.mode == 'RGB', (name, bmp.format, bmp.mode)
+        assert bmp.size == ref.size, (name, bmp.size, ref.size)
+        assert bmp.tobytes() == ref.tobytes(), name
+        print(f'{name}.bmp: {bmp.size[0]}x{bmp.size[1]} {(folder / (name + ".bmp")).stat().st_size} '
+              f'bytes, identical to the reference')
 
 
 if __name__ == '__main__':
