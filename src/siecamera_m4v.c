@@ -100,6 +100,7 @@ struct state {
 	uint32_t last_second;
 	unsigned qp, dc_scale[2];
 	uint32_t descale[64]; /* AAN output to the DCT's scale, << 16 */
+	uint32_t recip[64], bias;
 	int16_t block[6][64];
 	int32_t work[64];
 	struct siecamera_m4v_stats stats;
@@ -256,36 +257,43 @@ static unsigned time_bits(void) {
 
 /* --- Transform ------------------------------------------------------------------------------ */
 
-/* 8x8 pixels (or residuals) at p, stride, to quantised levels in block. Returns whether any
-   coefficient from first on is non-zero. intra: DC by the DC scaler, AC as H.263's intra. */
+/* The quantiser for qp: recip[i] * |AAN output| >> Q_SHIFT is |F| / (2 qp), F the coefficient
+   on the standard's scale; bias takes the inter quantiser's qp / 2 off on the same scale. The
+   AAN output is under 2^17 and times descale under 2^27 (all-extreme blocks), so with 2^6 more
+   the product stays in 32 bits. */
+#define Q_SHIFT 22
+
+static void quantiser(struct state *s, unsigned qp) {
+	for (unsigned i = 0; i < 64; i++)
+		s->recip[i] = (s->descale[i] * 64 + qp) / (2 * qp);
+	s->bias = ((qp >> 1) << Q_SHIFT) / (2 * qp);
+}
+
+/* 8x8 pixels (or residuals) to quantised levels in block. Returns whether any coefficient after
+   an intra block's DC is non-zero. intra: DC by the DC scaler, AC as H.263's intra. */
 static bool forward(struct state *s, const int16_t *pix, int16_t *block, bool intra, unsigned c) {
 	int32_t *d = s->work;
 	for (int i = 0; i < 64; i++)
 		d[i] = pix[i] * 4;
 	siecamera_fdct(d);
-	unsigned qp = s->qp, two = 2 * qp;
-	/* 1 / (2 qp) in 16 bits, rounded up: a level may come out one high where |F| / (2 qp) is
-	   within 1/16 of the next integer, which only shifts the decision a little. */
-	uint32_t inv = (65536u + two - 1) / two;
 	bool any = false;
 	int first = 0;
 	if (intra) {
-		int32_t f = (int32_t)(((int64_t)d[0] * s->descale[0] + 32768) >> 16);
+		int32_t f = (int32_t)(((uint32_t)d[0] * s->descale[0] + 32768) >> 16);
 		unsigned sc = s->dc_scale[c ? 1 : 0];
 		int level = (f + (int)sc / 2) / (int)sc;
 		int top = 2047 / (int)sc;
-		block[0] = (int16_t)(level < 0 ? 0 : level > top ? top : level);
+		block[0] = (int16_t)(level > top ? top : level);
 		first = 1;
 	}
+	uint32_t bias = intra ? 0 : s->bias;
 	for (int i = first; i < 64; i++) {
-		int32_t f = (int32_t)(((int64_t)d[i] * s->descale[i] + 32768) >> 16);
-		uint32_t a = (uint32_t)(f < 0 ? -f : f);
-		if (!intra)
-			a = a > qp / 2 ? a - qp / 2 : 0;
-		uint32_t level = (a * inv) >> 16;
+		int32_t v = d[i];
+		uint32_t m = (uint32_t)(v < 0 ? -v : v) * s->recip[i];
+		uint32_t level = m > bias ? (m - bias) >> Q_SHIFT : 0;
 		if (level > 2047)
 			level = 2047;
-		block[i] = (int16_t)(f < 0 ? -(int32_t)level : (int32_t)level);
+		block[i] = (int16_t)(v < 0 ? -(int32_t)level : (int32_t)level);
 		any |= level != 0;
 	}
 	return any;
@@ -371,11 +379,24 @@ static void inverse(struct state *s, const int16_t *block, bool intra, unsigned 
 				out[y * ostride + x] = clamp8((pred ? pred[y * pstride + x] : 0) + dc);
 		return;
 	}
-	for (int x = 0; x < 8; x++)
-		idct_1d(f + x, 8, tmp + x, 8, C_BITS - P1_BITS);
+	for (int x = 0; x < 8; x++) {
+		const int32_t *col = f + x;
+		if (col[8] | col[16] | col[24] | col[32] | col[40] | col[48] | col[56]) {
+			idct_1d(col, 8, tmp + x, 8, C_BITS - P1_BITS);
+		} else {
+			for (int y = 0; y < 8; y++)
+				tmp[8 * y + x] = col[0] * (1 << P1_BITS);
+		}
+	}
 	for (int y = 0; y < 8; y++) {
-		int32_t row[8];
-		idct_1d(tmp + 8 * y, 1, row, 1, C_BITS + P1_BITS + 3);
+		int32_t row[8], *t = tmp + 8 * y;
+		if (t[1] | t[2] | t[3] | t[4] | t[5] | t[6] | t[7]) {
+			idct_1d(t, 1, row, 1, C_BITS + P1_BITS + 3);
+		} else {
+			int32_t dc = (t[0] + (1 << (P1_BITS + 2))) >> (P1_BITS + 3);
+			for (int x = 0; x < 8; x++)
+				row[x] = dc;
+		}
 		for (int x = 0; x < 8; x++)
 			out[y * ostride + x] = clamp8((pred ? pred[y * pstride + x] : 0) + row[x]);
 	}
@@ -756,6 +777,7 @@ long siecamera_m4v_vop(void *work, const struct siecamera_image *im, uint32_t ti
 	bool p_vop = !key && s->have_ref;
 	s->qp = qp;
 	dc_scalers(qp, s->dc_scale);
+	quantiser(s, qp);
 	memset(&s->stats, 0, sizeof(s->stats));
 	for (unsigned i = 0; i < 4 * s->mbw * s->mbh; i++)
 		s->dc_y[i] = NOT_INTRA;
