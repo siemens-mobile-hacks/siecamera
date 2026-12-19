@@ -39,7 +39,7 @@ cmake -S . -B build && cmake --build build && ctest --test-dir build
 ```
 
 `siecamera` runs the stock sequences against a fake port (with sanitizers) and writes JPEGs of a
-test scene at 1280x1024, 640x480, 320x240, 160x120 and 240x320, and BMPs at the same sizes
+test scene at 1280x1024, 640x480, 320x240 and 240x320, and BMPs at the same sizes
 (header, length and rows checked in C); `siecamera.jpeg_decode` decodes them with Pillow and
 compares them with the 4:2:0 reference (JPEG: at least 42 dB at quality 90; BMP: identical);
 `siecamera.raw_tool` checks the renderer and the BMP recovery (numpy). The Python tests are

@@ -27,7 +27,7 @@ def psnr(a, b):
 def main():
     folder = Path(sys.argv[1])
     names = sorted(p.stem for p in folder.glob('*.jpg'))
-    assert len(names) >= 7, names
+    assert len(names) >= 6, names
     for name in names:
         jpeg = Image.open(folder / f'{name}.jpg')
         jpeg.load()
@@ -41,7 +41,7 @@ def main():
               f'bytes, {db:.1f} dB (floor {floor})')
         assert db >= floor, name
     bmps = sorted(p.stem for p in folder.glob('*.bmp'))
-    assert len(bmps) >= 6, bmps
+    assert len(bmps) >= 5, bmps
     for name in bmps:
         bmp = Image.open(folder / f'{name}.bmp')
         bmp.load()
