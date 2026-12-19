@@ -192,6 +192,39 @@ size_t siecamera_bmp_size(const struct siecamera_image *im);
 int siecamera_bmp(
         const struct siecamera_image *im, siecamera_write_fn write, void *ctx, void *work);
 
+/* --- MPEG-4 Part 2 video ------------------------------------------------------------------- */
+
+#define SIECAMERA_M4V_CONFIG_MAX      32
+#define SIECAMERA_M4V_TIME_RESOLUTION 1000 /* vop_time_increment units a second */
+
+struct siecamera_m4v_stats {
+	uint16_t intra, inter, skipped; /* macroblocks */
+	uint32_t bytes;
+	uint8_t qp;
+	bool key;
+};
+
+/* Work memory of an encoder for width x height pictures (multiples of 16) taken from frames
+   frame_width wide: the state, two pictures (the reference and the one being coded) and one
+   macroblock row of the source; 2 x 115200 + about 20 KiB at 320 x 240. */
+size_t siecamera_m4v_work(unsigned width, unsigned height, unsigned frame_width);
+int siecamera_m4v_init(void *work, unsigned width, unsigned height, unsigned frame_width);
+/* The visual object sequence, visual object and video object layer headers (Simple Profile @
+   Level 3, H.263 quantisation, no resync markers): the MP4's decoder configuration. Returns the
+   length, at most SIECAMERA_M4V_CONFIG_MAX. */
+size_t siecamera_m4v_config(void *work, uint8_t *out);
+/*
+ * Codes im (the encoder's size) as one VOP into out: an I-VOP when key or before the first, else
+ * a P-VOP predicted from the last VOP coded. qp 1..31; time_ms is the picture's time (only its
+ * second and millisecond go into the VOP). Returns the length, or -ENOSPC when it doesn't fit
+ * in cap: the reference is unchanged then, so the picture can be coded again (with a larger qp
+ * or as a key frame).
+ */
+long siecamera_m4v_vop(void *work, const struct siecamera_image *im, uint32_t time_ms, bool key,
+        unsigned qp, uint8_t *out, size_t cap, struct siecamera_m4v_stats *stats);
+/* The last VOP as the decoder reconstructs it: planar Y, Cb and Cr (for tests). */
+void siecamera_m4v_reference(void *work, uint8_t **y, uint8_t **cb, uint8_t **cr);
+
 /* --- Fragmented MP4 ------------------------------------------------------------------------- */
 
 #define SIECAMERA_MP4_VIDEO_TIMESCALE  90000
