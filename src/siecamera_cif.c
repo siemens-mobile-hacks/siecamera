@@ -2,14 +2,12 @@
 /* The PMB8876 CIF in the stock's order, doc/stock.md "CIF". */
 #include <errno.h>
 #include <string.h>
+#include "cif_regs.h"
 #include "internal.h"
 
-#define CONTROL 0x20
-#define INPUT   0x24
-#define STATUS  0x28
-#define PENDING 0xa8
-#define FRAME   2u
-#define ERROR   4u
+/* The bits the stock keeps in its read-modify-writes of CTRL and INPUT_CONFIG. */
+#define CTRL_BITS  0xfffu
+#define INPUT_BITS 0x7ffu
 
 const struct siecamera_mode siecamera_modes[3] = {
         {1280, 1024, 0, 0, 1280, 1024},
@@ -29,43 +27,49 @@ static void rmw(struct siecamera *c, unsigned off, uint32_t keep, uint32_t set) 
 	wr(c, off, (rd(c, off) & keep) | set);
 }
 
+/* The stock's way of changing one field: the register's other bits it knows are kept. */
+static void field(struct siecamera *c, unsigned off, uint32_t bits, uint32_t mask, uint32_t value) {
+	rmw(c, off, bits & ~mask, value);
+}
+
 static void acknowledge(struct siecamera *c, uint32_t events) {
-	wr(c, 0xac, events);
-	(void)rd(c, 0xac);
+	wr(c, CIF_ICR, events);
+	(void)rd(c, CIF_ICR);
 }
 
 static void clear_sources(struct siecamera *c) {
 	unsigned long irq = P(c)->lock(P(c)->ctx);
-	wr(c, 0xa4, 7);
-	(void)rd(c, 0xa4);
+	wr(c, CIF_IMSC, CIF_IRQ_ALL);
+	(void)rd(c, CIF_IMSC);
 	if (P(c)->irq_sync)
 		P(c)->irq_sync(P(c)->ctx);
-	acknowledge(c, 7);
+	acknowledge(c, CIF_IRQ_ALL);
 	P(c)->unlock(P(c)->ctx, irq);
-	rmw(c, 0x90, ~7u, 0);
-	rmw(c, 0x98, ~0u, 7);
+	rmw(c, CIF_ERRIRQSM, ~(uint32_t)CIF_IRQ_ALL, 0);
+	rmw(c, CIF_ERRIRQSC, ~0u, CIF_IRQ_ALL);
 }
 
 static int power_up(struct siecamera *c, bool probe) {
 	P(c)->pins(P(c)->ctx, true);
-	rmw(c, 0x00, 0xff003e, 0x100);
-	uint32_t id = rd(c, 0x08);
+	rmw(c, CIF_CLC, 0xff003e, 0x100);
+	uint32_t id = rd(c, CIF_ID);
 	if (id != SIECAMERA_CIF_ID) {
 		LOG(c, SIECAMERA_LOG_ERR, "camera: unexpected CIF ID %08lx", (unsigned long)id);
 		P(c)->pins(P(c)->ctx, false);
 		return -ENODEV;
 	}
-	rmw(c, INPUT, 0x7ef, 0x10);
-	rmw(c, INPUT, 0x7f9, 0);
-	rmw(c, INPUT, 0x3ff, 0x400);
-	rmw(c, INPUT, 0x7fe, 1);
-	rmw(c, INPUT, 0x67f, 0x100);
-	rmw(c, CONTROL, 0xf1f, 0x80);
-	rmw(c, CONTROL, 0xdff, 0);
-	rmw(c, CONTROL, 0x3ff, 0x800);
+	field(c, CIF_INPUT_CONFIG, INPUT_BITS, CIF_INPUT_CONFIG_UNK4, CIF_INPUT_CONFIG_UNK4);
+	field(c, CIF_INPUT_CONFIG, INPUT_BITS, CIF_INPUT_CONFIG_HREF_POL | CIF_INPUT_CONFIG_VSYNC_POL,
+	        0);
+	field(c, CIF_INPUT_CONFIG, INPUT_BITS, CIF_INPUT_CONFIG_SYNC_PCLK, CIF_INPUT_CONFIG_SYNC_PCLK);
+	field(c, CIF_INPUT_CONFIG, INPUT_BITS, CIF_INPUT_CONFIG_EN, CIF_INPUT_CONFIG_EN);
+	field(c, CIF_INPUT_CONFIG, INPUT_BITS, CIF_INPUT_CONFIG_MODE, CIF_INPUT_CONFIG_MODE_YUV);
+	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_FORMAT, CIF_CTRL_FORMAT_PLANAR420);
+	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_UNK9, 0);
+	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_PLANES, CIF_CTRL_PLANES_THREE);
 	clear_sources(c);
-	rmw(c, 0x90, ~0u, 6);
-	rmw(c, 0xa4, ~0u, 7);
+	rmw(c, CIF_ERRIRQSM, ~0u, CIF_ERRIRQSM_OVERRUN | CIF_ERRIRQSM_UNK2);
+	rmw(c, CIF_IMSC, ~0u, CIF_IRQ_ALL);
 	P(c)->mclk(P(c)->ctx, 0);
 	P(c)->supply(P(c)->ctx, true);
 	P(c)->mclk(P(c)->ctx, probe ? 12000000 : c->sensor->mclk_hz);
@@ -75,9 +79,9 @@ static int power_up(struct siecamera *c, bool probe) {
 }
 
 static int drain(struct siecamera *c) {
-	rmw(c, CONTROL, 0xff9, 0);
+	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_MODE, CIF_CTRL_MODE_STOP);
 	uint64_t start = P(c)->time_us(P(c)->ctx);
-	while (rd(c, STATUS) & (1u << 16)) {
+	while (rd(c, CIF_STAT) & CIF_STAT_BUSY) {
 		if (P(c)->time_us(P(c)->ctx) - start >= 500000) {
 			LOG(c, SIECAMERA_LOG_ERR, "camera: CIF drain timed out, restart required");
 			c->stalled = true;
@@ -184,27 +188,28 @@ size_t siecamera_frame_bytes(const struct siecamera_geometry *g) {
 }
 
 static void program(struct siecamera *c, const struct siecamera_geometry *g) {
-	wr(c, 0x80, g->crop_x);
-	wr(c, 0x84, g->crop_y);
-	wr(c, 0x88, g->crop_w);
-	wr(c, 0x8c, g->crop_h);
-	rmw(c, CONTROL, 0xeff, 0x100);
-	wr(c, 0x70, g->scale_x);
-	wr(c, 0x74, g->scale_y);
-	wr(c, 0x48, g->width);
-	wr(c, 0x7c, g->width);
-	rmw(c, CONTROL, 0xfef, g->reduced ? 0x10 : 0);
-	rmw(c, CONTROL, 0xf1f, (uint32_t)g->format << 5);
-	rmw(c, INPUT, 0x67f, 2u << 7);
-	rmw(c, CONTROL, 0x3ff, (g->format == 4 ? 2u : 1u) << 10);
-	rmw(c, CONTROL, 0xdff, 0);
+	wr(c, CIF_WIN_X, g->crop_x);
+	wr(c, CIF_WIN_Y, g->crop_y);
+	wr(c, CIF_WIN_W, g->crop_w);
+	wr(c, CIF_WIN_H, g->crop_h);
+	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_WIN_EN, CIF_CTRL_WIN_EN);
+	wr(c, CIF_HSCALE, g->scale_x);
+	wr(c, CIF_VSCALE, g->scale_y);
+	wr(c, CIF_OUT_WIDTH0, g->width);
+	wr(c, CIF_OUT_WIDTH1, g->width);
+	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_SCALE_EN, g->reduced ? CIF_CTRL_SCALE_EN : 0);
+	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_FORMAT, (uint32_t)g->format << CIF_CTRL_FORMAT_SHIFT);
+	field(c, CIF_INPUT_CONFIG, INPUT_BITS, CIF_INPUT_CONFIG_MODE, CIF_INPUT_CONFIG_MODE_YUV);
+	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_PLANES,
+	        g->format == 4 ? CIF_CTRL_PLANES_THREE : CIF_CTRL_PLANES_ONE);
+	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_UNK9, 0);
 	if (memcmp(&c->last, g, sizeof(*g))) {
 		c->last = *g;
 		LOG(c, SIECAMERA_LOG_INFO,
 		        "camera: CIF crop %u,%u %ux%u -> %ux%u%s format %u ctrl %03lx input %03lx",
 		        g->crop_x, g->crop_y, g->crop_w, g->crop_h, g->width, g->height,
-		        g->reduced ? " reduced" : "", g->format, (unsigned long)rd(c, CONTROL),
-		        (unsigned long)rd(c, INPUT));
+		        g->reduced ? " reduced" : "", g->format, (unsigned long)rd(c, CIF_CTRL),
+		        (unsigned long)rd(c, CIF_INPUT_CONFIG));
 	}
 }
 
@@ -221,25 +226,25 @@ int siecamera_capture(struct siecamera *c, const struct siecamera_geometry *g, u
 	program(c, g);
 	P(c)->clean(P(c)->ctx, buf, size);
 	P(c)->invalidate(P(c)->ctx, buf, size);
-	rmw(c, CONTROL, 0xff9, 2u << 1);
+	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_MODE, CIF_CTRL_MODE_PREPARE);
 	uint32_t y = P(c)->dma_address(P(c)->ctx, buf), cb = y + size - size / 3;
-	wr(c, 0x2c, y);
-	wr(c, 0x30, cb);
-	wr(c, 0x34, cb + size / 3 / 2);
-	wr(c, 0x38, size);
-	acknowledge(c, 7);
-	rmw(c, CONTROL, 0xff9, 1u << 1);
+	wr(c, CIF_BUF_Y, y);
+	wr(c, CIF_BUF_CB, cb);
+	wr(c, CIF_BUF_CR, cb + size / 3 / 2);
+	wr(c, CIF_BUF_SIZE, size);
+	acknowledge(c, CIF_IRQ_ALL);
+	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_MODE, CIF_CTRL_MODE_SINGLE);
 	uint64_t start = P(c)->time_us(P(c)->ctx);
 	for (;;) {
-		uint32_t pending = rd(c, PENDING) & 7;
+		uint32_t pending = rd(c, CIF_MIS) & CIF_IRQ_ALL;
 		if (pending)
 			acknowledge(c, pending);
-		if (pending & ERROR) {
-			LOG(c, SIECAMERA_LOG_ERR, "camera: CIF error %lx", (unsigned long)rd(c, 0x94));
+		if (pending & CIF_MIS_ERR) {
+			LOG(c, SIECAMERA_LOG_ERR, "camera: CIF error %lx", (unsigned long)rd(c, CIF_ERRIRQSS));
 			ret = -EIO;
 			break;
 		}
-		if (pending & FRAME)
+		if (pending & CIF_MIS_FRAME)
 			break;
 		if (abort && *abort) {
 			ret = -ECANCELED;
@@ -247,8 +252,8 @@ int siecamera_capture(struct siecamera *c, const struct siecamera_geometry *g, u
 		}
 		if (P(c)->time_us(P(c)->ctx) - start >= 1000000) {
 			LOG(c, SIECAMERA_LOG_ERR, "camera: frame timeout ctrl=%lx status=%lx pending=%lx",
-			        (unsigned long)rd(c, CONTROL), (unsigned long)rd(c, STATUS),
-			        (unsigned long)rd(c, PENDING));
+			        (unsigned long)rd(c, CIF_CTRL), (unsigned long)rd(c, CIF_STAT),
+			        (unsigned long)rd(c, CIF_MIS));
 			ret = -ETIMEDOUT;
 			break;
 		}

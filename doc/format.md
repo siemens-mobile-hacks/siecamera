@@ -17,6 +17,10 @@ U, V, U, V ... and writes the 8 samples that came first, then the other 8. The c
 is the second row's; the first row's chroma is dropped. A frame is H/2 such pairs,
 W x H x 3/2 bytes, the size the stock reserves for it.
 
+The pmb887x bsp, which names this format `MBL420` (CTRL bits 7:5 = 2), reads it the same way
+from its own hardware probes (unit/cif/input.c at commit dcbb44a). `src/cif_regs.h` mirrors the
+bsp's register and field names.
+
 Which chroma plane comes first follows the sensor's byte order: Cb first when the sensor sends
 UYVY, Cr first for VYUY ([stock.md](stock.md), "Format registers").
 

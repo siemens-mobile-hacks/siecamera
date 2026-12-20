@@ -304,7 +304,6 @@ static void test_frames(void) {
 	free(buf);
 }
 
-
 int main(void) {
 	test_geometry();
 	test_session();
