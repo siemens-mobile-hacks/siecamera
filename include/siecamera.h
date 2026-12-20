@@ -50,6 +50,9 @@ struct siecamera_port {
 	void (*sleep_ms)(void *ctx, uint32_t ms);
 	void (*log)(void *ctx, enum siecamera_log level, const char *fmt, ...)
 	        __attribute__((format(__printf__, 3, 4)));
+	/* The CIF's FRAME and ERR interrupts at the interrupt controller, whose handler calls
+	   siecamera_stream_isr; NULL without interrupts (no streams). */
+	void (*irq)(void *ctx, bool on);
 };
 
 /* --- Sensors -------------------------------------------------------------------------------- */
@@ -119,6 +122,25 @@ struct siecamera {
 	bool powered, stalled;
 	struct siecamera_geometry last; /* the geometry last logged */
 	uint32_t frames;
+	uint8_t *pending; /* the buffer of the frame started and not yet waited for */
+	size_t pending_size;
+	uint64_t pending_us;
+	struct siecamera_stream *stream; /* while one runs */
+};
+
+/* A stream: one frame after another into three buffers, each restarted from the FRAME interrupt
+   in the vertical blanking, so the sensor's every frame can be taken while the caller reads
+   another (the bsp's CIF tests: a buffer set after FRAME takes the next frame). Indices are
+   -1 for none; the interrupt handler and the reader share them under the port's lock. */
+#define SIECAMERA_STREAM_BUFFERS 3
+struct siecamera_stream {
+	struct siecamera_geometry g;
+	uint8_t *buf[SIECAMERA_STREAM_BUFFERS];
+	size_t size;
+	volatile int writing, ready, held;
+	volatile int error;
+	volatile uint64_t ready_us; /* when the ready frame ended */
+	volatile uint32_t frames, missed;
 };
 
 /* Powers up for probing, probes the candidates in order, powers down. Keeps what it found; a
@@ -137,6 +159,28 @@ int siecamera_power_down(struct siecamera *c);
  */
 int siecamera_capture(struct siecamera *c, const struct siecamera_geometry *g, uint8_t *buf,
         const volatile bool *abort);
+/* The same in two halves, so the caller can use the previous frame while the CIF writes the
+   next: start programs the CIF and returns at once (-EINVAL while a frame is pending), wait
+   ends the frame started (as siecamera_capture, whose results it returns; -EINVAL with none
+   pending). cancel stops a pending frame (-ETIMEDOUT and stalled if the CIF would not stop: the
+   buffer must stay allocated); power down cancels one too. One frame is pending at most. */
+int siecamera_capture_start(struct siecamera *c, const struct siecamera_geometry *g, uint8_t *buf);
+int siecamera_capture_wait(struct siecamera *c, const volatile bool *abort);
+int siecamera_capture_cancel(struct siecamera *c);
+/* Starts s on g's mode with three buffers (each siecamera_frame_bytes(g), as for capture):
+   -ENOTSUP without the port's irq. A pending single frame is cancelled first. */
+int siecamera_stream_start(struct siecamera *c, struct siecamera_stream *s,
+        const struct siecamera_geometry *g, uint8_t *const buf[SIECAMERA_STREAM_BUFFERS]);
+/* The newest frame not taken yet (waiting for one, abort polled; -ETIMEDOUT after a second
+   without one, -EIO after a CIF error), and when it ended (time_us). The frame taken before is
+   given back to the CIF; this one stays the caller's until the next take or the stop. */
+int siecamera_stream_take(
+        struct siecamera *c, const volatile bool *abort, uint8_t **frame, uint64_t *ended_us);
+/* Stops the stream and drains the CIF (-ETIMEDOUT and stalled if it would not stop). Stills,
+   power down and a new start stop it first. */
+int siecamera_stream_stop(struct siecamera *c);
+/* The CIF's FRAME or ERR interrupt. */
+void siecamera_stream_isr(struct siecamera *c);
 
 /* --- Frames --------------------------------------------------------------------------------- */
 
@@ -166,6 +210,22 @@ struct siecamera_image {
 #define SIECAMERA_IMAGE_WORK(frame_width) (6u * (frame_width))
 void siecamera_image_pair(const struct siecamera_image *im, unsigned p, uint8_t *y0, uint8_t *y1,
         uint8_t *cb, uint8_t *cr, uint8_t *work);
+
+/* A frame's whole height at another shape, centred and scaled to width x height by the nearest
+   sample (a 320x240 preview to 176x144: its centre 293x240 at 3/5), read straight from format 2
+   through per-column offsets: no unpacking. width is even and at most
+   SIECAMERA_SCALE_MAX_WIDTH, at most the frame's. */
+#define SIECAMERA_SCALE_MAX_WIDTH 320
+struct siecamera_scale {
+	struct siecamera_frame frame;
+	uint16_t width, height;
+	uint16_t luma0[SIECAMERA_SCALE_MAX_WIDTH], luma1[SIECAMERA_SCALE_MAX_WIDTH];
+	uint16_t chroma[SIECAMERA_SCALE_MAX_WIDTH / 2]; /* the first plane's; the second's is +8 */
+};
+int siecamera_scale_init(struct siecamera_scale *s, const struct siecamera_frame *f, unsigned width,
+        unsigned height);
+void siecamera_scale_pair(const struct siecamera_scale *s, unsigned p, uint8_t *y0, uint8_t *y1,
+        uint8_t *cb, uint8_t *cr);
 
 /* One row to 24-bit BGR, full-range BT.601 as JFIF (the stock sets the sensors to full range,
    doc/format.md); cb and cr have width/2 samples. */

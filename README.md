@@ -17,14 +17,18 @@ caller's (FW89 keeps its own in services/encode), fed from `siecamera_image_pair
 
 - **Session.** `siecamera_detect` probes the candidates in the stock's order and keeps the sensor
   found; `siecamera_power_up` applies its startup tables; `siecamera_capture` takes one frame the
-  stock's single-frame way; `siecamera_power_down` stops and releases. A CIF that will not stop
-  leaves the session stalled, with the buffer still owned by the hardware.
+  stock's single-frame way (also in halves, `siecamera_capture_start` and `_wait`, so a frame is
+  read while the next is written); `siecamera_stream_*` takes the sensor's every frame into three
+  buffers, the CIF restarted from its FRAME interrupt (`siecamera_stream_isr`, the port's `irq`);
+  `siecamera_power_down` stops and releases. A CIF that will not stop leaves the session stalled,
+  with the buffer still owned by the hardware.
 - **Geometry.** `siecamera_geometry` is the stock's normalization of a request into crop, scaling
   and format; `siecamera_modes` are the stock's rows (1280x1024, 640x480, 320x240, and the recording row
   176x144 in format 4, captured raw only).
 - **Frames.** The CIF's format 2 multiplexes 4:2:0 by row pairs (`doc/format.md`).
   `siecamera_frame_pair` splits a row pair into planes; `siecamera_image_pair` also halves and
-  crops; `siecamera_bgr_row` converts a row (full-range BT.601).
+  crops; `siecamera_scale_pair` reads a frame's whole height at another shape, scaled by the
+  nearest sample straight from format 2; `siecamera_bgr_row` converts a row (full-range BT.601).
 - **Raw dumps.** `siecamera_dump_header` records the CIF's registers and the sensor's format
   registers in front of a frame; `tools/siecamera_raw.py` renders such a dump, a headerless raw
   file, or a BMP saved by FW89 before the format was understood, under every plausible format.

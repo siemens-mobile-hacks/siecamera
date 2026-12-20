@@ -98,7 +98,11 @@ int siecamera_power_down(struct siecamera *c) {
 		return c->stalled ? -ETIMEDOUT : 0;
 	P(c)->mclk(P(c)->ctx, 0);
 	P(c)->supply(P(c)->ctx, false);
+	if (c->stream && P(c)->irq)
+		P(c)->irq(P(c)->ctx, false);
+	c->stream = NULL;
 	int ret = drain(c);
+	c->pending = NULL;
 	clear_sources(c);
 	P(c)->pins(P(c)->ctx, false);
 	c->powered = false;
@@ -214,10 +218,26 @@ static void program(struct siecamera *c, const struct siecamera_geometry *g) {
 	}
 }
 
-int siecamera_capture(struct siecamera *c, const struct siecamera_geometry *g, uint8_t *buf,
-        const volatile bool *abort) {
-	if (!c->powered || c->stalled || !buf)
+/* The stock's single frame: prepare, the three plane addresses, events cleared, go. */
+static void arm(struct siecamera *c, uint8_t *buf, size_t size) {
+	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_MODE, CIF_CTRL_MODE_PREPARE);
+	uint32_t y = P(c)->dma_address(P(c)->ctx, buf), cb = y + size - size / 3;
+	wr(c, CIF_BUF_Y, y);
+	wr(c, CIF_BUF_CB, cb);
+	wr(c, CIF_BUF_CR, cb + size / 3 / 2);
+	wr(c, CIF_BUF_SIZE, size);
+	acknowledge(c, CIF_IRQ_ALL);
+	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_MODE, CIF_CTRL_MODE_SINGLE);
+}
+
+int siecamera_capture_start(struct siecamera *c, const struct siecamera_geometry *g, uint8_t *buf) {
+	if (!c->powered || c->stalled || !buf || c->pending)
 		return -EINVAL;
+	if (c->stream) {
+		int stopped = siecamera_stream_stop(c);
+		if (stopped)
+			return stopped;
+	}
 	if ((g->format != 2 && g->format != 4) || g->width % (g->format == 2 ? 32 : 16) ||
 	        g->height % 2)
 		return -ENOTSUP;
@@ -228,15 +248,21 @@ int siecamera_capture(struct siecamera *c, const struct siecamera_geometry *g, u
 	program(c, g);
 	P(c)->clean(P(c)->ctx, buf, size);
 	P(c)->invalidate(P(c)->ctx, buf, size);
-	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_MODE, CIF_CTRL_MODE_PREPARE);
-	uint32_t y = P(c)->dma_address(P(c)->ctx, buf), cb = y + size - size / 3;
-	wr(c, CIF_BUF_Y, y);
-	wr(c, CIF_BUF_CB, cb);
-	wr(c, CIF_BUF_CR, cb + size / 3 / 2);
-	wr(c, CIF_BUF_SIZE, size);
-	acknowledge(c, CIF_IRQ_ALL);
-	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_MODE, CIF_CTRL_MODE_SINGLE);
-	uint64_t start = P(c)->time_us(P(c)->ctx);
+	arm(c, buf, size);
+	c->pending = buf;
+	c->pending_size = size;
+	c->pending_us = P(c)->time_us(P(c)->ctx);
+	return 0;
+}
+
+int siecamera_capture_wait(struct siecamera *c, const volatile bool *abort) {
+	uint8_t *buf = c->pending;
+	size_t size = c->pending_size;
+	if (!buf)
+		return -EINVAL;
+	c->pending = NULL;
+	int ret = 0;
+	uint64_t start = c->pending_us;
 	for (;;) {
 		uint32_t pending = rd(c, CIF_MIS) & CIF_IRQ_ALL;
 		if (pending)
@@ -268,6 +294,19 @@ int siecamera_capture(struct siecamera *c, const struct siecamera_geometry *g, u
 		c->frames++;
 	}
 	return ret;
+}
+
+int siecamera_capture_cancel(struct siecamera *c) {
+	if (!c->pending)
+		return 0;
+	c->pending = NULL;
+	return drain(c);
+}
+
+int siecamera_capture(struct siecamera *c, const struct siecamera_geometry *g, uint8_t *buf,
+        const volatile bool *abort) {
+	int ret = siecamera_capture_start(c, g, buf);
+	return ret ? ret : siecamera_capture_wait(c, abort);
 }
 
 static void le16(uint8_t *p, unsigned v) {
@@ -303,4 +342,135 @@ size_t siecamera_dump_header(
 	size_t count = c->powered ? sensor_registers(c, out + n + 4) : 0;
 	le32(out + n, (uint32_t)count);
 	return n + 4 + 4 * count;
+}
+
+/* --- Streams -------------------------------------------------------------------------------- */
+
+/* A buffer neither the reader's nor the newest frame's; under the lock. */
+static int free_buffer(const struct siecamera_stream *s) {
+	for (int i = 0; i < SIECAMERA_STREAM_BUFFERS; i++)
+		if (i != s->held && i != s->ready)
+			return i;
+	return -1;
+}
+
+/* The next frame into a free buffer, if the CIF has stopped; under the lock. */
+static void stream_next(struct siecamera *c, struct siecamera_stream *s) {
+	s->writing = -1;
+	if (s->error || (rd(c, CIF_STAT) & CIF_STAT_BUSY))
+		return;
+	int next = free_buffer(s);
+	arm(c, s->buf[next], s->size);
+	s->writing = next;
+}
+
+int siecamera_stream_start(struct siecamera *c, struct siecamera_stream *s,
+        const struct siecamera_geometry *g, uint8_t *const buf[SIECAMERA_STREAM_BUFFERS]) {
+	if (!P(c)->irq)
+		return -ENOTSUP;
+	if (!c->powered || c->stalled)
+		return -EINVAL;
+	if (g->format != 2 || g->width % 32 || g->height % 2)
+		return -ENOTSUP;
+	int ret = siecamera_capture_cancel(c);
+	if (!ret && c->stream)
+		ret = siecamera_stream_stop(c);
+	if (!ret)
+		ret = drain(c);
+	if (ret)
+		return ret;
+	*s = (struct siecamera_stream){
+	        .g = *g, .size = siecamera_frame_bytes(g), .writing = -1, .ready = -1, .held = -1};
+	program(c, g);
+	for (unsigned i = 0; i < SIECAMERA_STREAM_BUFFERS; i++) {
+		s->buf[i] = buf[i];
+		P(c)->clean(P(c)->ctx, buf[i], s->size);
+		P(c)->invalidate(P(c)->ctx, buf[i], s->size);
+	}
+	unsigned long irq = P(c)->lock(P(c)->ctx);
+	c->stream = s;
+	stream_next(c, s);
+	P(c)->unlock(P(c)->ctx, irq);
+	P(c)->irq(P(c)->ctx, true);
+	return 0;
+}
+
+void siecamera_stream_isr(struct siecamera *c) {
+	struct siecamera_stream *s = c->stream;
+	uint32_t pending = rd(c, CIF_MIS) & (CIF_MIS_FRAME | CIF_MIS_ERR);
+	if (!pending)
+		return;
+	acknowledge(c, pending);
+	if (!s)
+		return;
+	if (pending & CIF_MIS_ERR) {
+		s->error = -EIO;
+		field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_MODE, CIF_CTRL_MODE_STOP);
+		s->writing = -1;
+		return;
+	}
+	if (s->writing >= 0) {
+		if (s->ready >= 0)
+			s->missed++;
+		s->ready = s->writing;
+		s->ready_us = P(c)->time_us(P(c)->ctx);
+		s->frames++;
+		c->frames++;
+	}
+	stream_next(c, s);
+}
+
+int siecamera_stream_take(
+        struct siecamera *c, const volatile bool *abort, uint8_t **frame, uint64_t *ended_us) {
+	struct siecamera_stream *s = c->stream;
+	if (!s)
+		return -EINVAL;
+	uint64_t start = P(c)->time_us(P(c)->ctx);
+	for (;;) {
+		uint8_t *got = NULL;
+		uint64_t ended = 0;
+		unsigned long irq = P(c)->lock(P(c)->ctx);
+		int ret = s->error;
+		if (!ret) {
+			/* The CIF was still busy at the interrupt: start it from here. */
+			if (s->writing < 0)
+				stream_next(c, s);
+			if (s->ready >= 0) {
+				s->held = s->ready;
+				s->ready = -1;
+				got = s->buf[s->held];
+				ended = s->ready_us;
+			}
+		}
+		P(c)->unlock(P(c)->ctx, irq);
+		if (ret) {
+			LOG(c, SIECAMERA_LOG_ERR, "camera: CIF error %lx", (unsigned long)rd(c, CIF_ERRIRQSS));
+			return ret;
+		}
+		if (got) {
+			P(c)->invalidate(P(c)->ctx, got, s->size);
+			*frame = got;
+			if (ended_us)
+				*ended_us = ended;
+			return 0;
+		}
+		if (abort && *abort)
+			return -ECANCELED;
+		if (P(c)->time_us(P(c)->ctx) - start >= 1000000) {
+			LOG(c, SIECAMERA_LOG_ERR, "camera: stream frame timeout ctrl=%lx status=%lx",
+			        (unsigned long)rd(c, CIF_CTRL), (unsigned long)rd(c, CIF_STAT));
+			return -ETIMEDOUT;
+		}
+		P(c)->sleep_ms(P(c)->ctx, 1);
+	}
+}
+
+int siecamera_stream_stop(struct siecamera *c) {
+	if (!c->stream)
+		return 0;
+	P(c)->irq(P(c)->ctx, false);
+	unsigned long irq = P(c)->lock(P(c)->ctx);
+	c->stream = NULL;
+	P(c)->unlock(P(c)->ctx, irq);
+	return drain(c);
 }

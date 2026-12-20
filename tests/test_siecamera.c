@@ -127,7 +127,38 @@ static void log_line(void *ctx, enum siecamera_log l, const char *fmt, ...) {
 }
 
 static const struct siecamera_port port = {NULL, rd, wr, pins, set_supply, mclk, i2c, lock, unlock,
-        NULL, clean, invalidate, dma_address, time_us, sleep_ms, log_line};
+        NULL, clean, invalidate, dma_address, time_us, sleep_ms, log_line, NULL};
+
+/* The same with interrupts, for streams: three buffers in one block. */
+static uint8_t *streams;
+static size_t stream_size;
+static bool irq_on;
+static void stream_cache(void *ctx, const void *p, size_t n) {
+	(void)ctx;
+	size_t off = (size_t)((const uint8_t *)p - streams);
+	assert(off % stream_size == 0 && off / stream_size < SIECAMERA_STREAM_BUFFERS &&
+	        n == stream_size);
+}
+static void stream_invalidate(void *ctx, void *p, size_t n) {
+	stream_cache(ctx, p, n);
+}
+static uint32_t stream_address(void *ctx, const void *p) {
+	(void)ctx;
+	return 0x20000000u + (uint32_t)((const uint8_t *)p - streams);
+}
+static void irq(void *ctx, bool on) {
+	(void)ctx;
+	irq_on = on;
+}
+static const struct siecamera_port stream_port = {NULL, rd, wr, pins, set_supply, mclk, i2c, lock,
+        unlock, NULL, stream_cache, stream_invalidate, stream_address, time_us, sleep_ms, log_line,
+        irq};
+
+static struct siecamera *stream_camera;
+static void frame_irq(uint32_t source) {
+	regs[0xa8 / 4] |= source;
+	siecamera_stream_isr(stream_camera);
+}
 
 /* --- A synthetic scene and the CIF's format 2 written from it ------------------------------ */
 
@@ -237,6 +268,54 @@ static void test_session(void) {
 	volatile bool abort = true;
 	assert(siecamera_capture(&c, &g, dma, &abort) == -ECANCELED);
 
+	/* Two halves: one frame pending at most, waited for once, cancelled by a stop. */
+	assert(siecamera_capture_wait(&c, NULL) == -EINVAL);
+	frame_after = 3;
+	uint32_t frames = c.frames;
+	assert(!siecamera_capture_start(&c, &g, dma) && c.pending == dma);
+	assert(siecamera_capture_start(&c, &g, dma) == -EINVAL);
+	assert(!siecamera_capture_wait(&c, NULL) && !c.pending && c.frames == frames + 1);
+	assert(siecamera_capture_wait(&c, NULL) == -EINVAL);
+	assert(!siecamera_capture_start(&c, &g, dma));
+	assert(!siecamera_capture_cancel(&c) && !c.pending && !siecamera_capture_cancel(&c));
+	assert(c.frames == frames + 1);
+
+	/* Streams: restarted from each FRAME into a buffer neither held nor the newest. */
+	struct siecamera_stream s;
+	stream_size = size;
+	streams = calloc(SIECAMERA_STREAM_BUFFERS, size);
+	uint8_t *three[SIECAMERA_STREAM_BUFFERS] = {streams, streams + size, streams + 2 * size};
+	assert(siecamera_stream_start(&c, &s, &g, three) == -ENOTSUP);
+	c.port = &stream_port;
+	stream_camera = &c;
+	frame_after = -1;
+	assert(!siecamera_stream_start(&c, &s, &g, three) && irq_on && c.stream == &s);
+	assert(s.writing == 0 && regs[0x2c / 4] == 0x20000000 && ((regs[0x20 / 4] >> 1) & 3) == 1);
+	uint8_t *f = NULL;
+	uint64_t ended = 0;
+	now += 5000;
+	frame_irq(2);
+	assert(s.ready == 0 && s.writing == 1 && regs[0x2c / 4] == 0x20000000 + size);
+	assert(!siecamera_stream_take(&c, NULL, &f, &ended) && f == three[0] && ended == now);
+	assert(s.held == 0 && s.ready == -1);
+	frame_irq(2);
+	frame_irq(2);
+	assert(s.missed == 1 && s.ready == 2 && s.writing == 1);
+	assert(!siecamera_stream_take(&c, NULL, &f, NULL) && f == three[2] && s.held == 2);
+	frame_irq(2);
+	assert(s.ready == 1 && s.writing == 0);
+	assert(!siecamera_stream_take(&c, NULL, &f, NULL) && f == three[1]);
+	uint64_t waited = now;
+	assert(siecamera_stream_take(&c, NULL, &f, NULL) == -ETIMEDOUT && now - waited >= 1000000);
+	abort = true;
+	assert(siecamera_stream_take(&c, &abort, &f, NULL) == -ECANCELED);
+	frame_irq(4);
+	assert(siecamera_stream_take(&c, NULL, &f, NULL) == -EIO);
+	assert(!siecamera_stream_stop(&c) && !irq_on && !c.stream && !siecamera_stream_stop(&c));
+	assert(siecamera_stream_take(&c, NULL, &f, NULL) == -EINVAL);
+	c.port = &port;
+	free(streams);
+
 	uint8_t header[SIECAMERA_DUMP_HEADER_MAX];
 	size_t n = siecamera_dump_header(&c, &g, header);
 	assert(!memcmp(header, SIECAMERA_DUMP_MAGIC, 8) && header[8] == 64 && header[9] == 1);
@@ -297,6 +376,27 @@ static void test_frames(void) {
 	assert(d[0] == ((scene_cr(sx, sy + 1, w, h) + scene_cr(sx + 2, sy + 1, w, h) +
 	                        scene_cr(sx, sy + 3, w, h) + scene_cr(sx + 2, sy + 3, w, h) + 2) >>
 	                       2));
+	/* 176x144 of the 320x240 frame: the unpacked pairs' samples at the nearest columns and rows
+	   of its centre 293x240. */
+	struct siecamera_frame whole = {buf, 320, 240, true};
+	struct siecamera_scale *sc = malloc(sizeof(*sc));
+	assert(siecamera_scale_init(sc, &whole, 176, 145) == -EINVAL &&
+	        !siecamera_scale_init(sc, &whole, 176, 144));
+	uint8_t ra[320], rb[320], rc[160], rd2[160], sy0[176], sy1[176], scb[88], scr[88];
+	for (unsigned p = 0; p < 72; p++) {
+		siecamera_scale_pair(sc, p, sy0, sy1, scb, scr);
+		for (unsigned r = 0; r < 2; r++) {
+			unsigned row = (2 * (2 * p + r) + 1) * 240 / 288;
+			siecamera_frame_pair(&whole, row / 2, ra, rb, rc, rd2);
+			for (unsigned x = 0; x < 176; x++) {
+				unsigned col = 13 + (2 * x + 1) * 293 / 352;
+				assert((r ? sy1 : sy0)[x] == (row & 1 ? rb : ra)[col]);
+				if (!r && x % 2 == 0)
+					assert(scb[x / 2] == rc[col / 2] && scr[x / 2] == rd2[col / 2]);
+			}
+		}
+	}
+	free(sc);
 	uint8_t bgr[6], grey[2] = {126, 126}, mid = 128;
 	siecamera_bgr_row(grey, &mid, &mid, 2, bgr);
 	assert(bgr[0] == bgr[1] && bgr[1] == bgr[2] && bgr[0] > 120 && bgr[0] < 130);
