@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """tools/siecamera_raw.py: a dump of a synthetic scene in the CIF's format 2 renders back to the
-scene, and so does a BMP that FW89 saved before the format fix (I420, studio range)."""
+scene, and so does a BMP that FW89 saved before the format fix (I420, studio range); a picture
+decoded with the chroma bursts misread (2026-12-19) is put right by unstripe."""
 import struct
 import sys
 import tempfile
@@ -32,9 +33,9 @@ def format2(y, cb, cr, cr_first=False):
     first, second = (cr, cb) if cr_first else (cb, cr)
     for p in range(H // 2):
         out += y[2 * p].tobytes()
-        for x in range(0, W, 32):
-            out += y[2 * p + 1, x:x + 16].tobytes() + first[p, x // 2:x // 2 + 16].tobytes()
-            out += y[2 * p + 1, x + 16:x + 32].tobytes() + second[p, x // 2:x // 2 + 16].tobytes()
+        for x in range(0, W, 16):
+            out += y[2 * p + 1, x:x + 16].tobytes() + first[p, x // 2:x // 2 + 8].tobytes()
+            out += second[p, x // 2:x // 2 + 8].tobytes()
     return bytes(out)
 
 
@@ -68,6 +69,18 @@ def old_fw89_bmp(frame, path):
     return int(((bgr == 0) | (bgr == 255)).any(axis=2).sum())
 
 
+def striped(frame):
+    """What FW89 decoded from frame between 2026-12-19 and the layout fix: each 16-byte chroma
+    burst read as 16 samples of one plane, the next burst as the other plane."""
+    p = np.frombuffer(frame, np.uint8).reshape(H // 2, 3 * W)
+    y = np.empty((H, W), np.uint8)
+    y[0::2] = p[:, :W]
+    bursts = p[:, W:].reshape(H // 2, W // 32, 4, 16)
+    y[1::2] = bursts[:, :, [0, 2], :].reshape(H // 2, W)
+    cb, cr = (bursts[:, :, i, :].reshape(H // 2, W // 2) for i in (1, 3))
+    return tool.ycc_to_rgb(y, tool.up(cb, H, W), tool.up(cr, H, W))
+
+
 def main():
     y, cb, cr = scene()
     want = tool.ycc_to_rgb(y, tool.up(cb, H, W), tool.up(cr, H, W))
@@ -95,6 +108,11 @@ def main():
         print(f'dump {psnr(got, want):.1f} dB, from old BMP {psnr(back, want):.1f} dB, '
               f'{clamped} clamped pixels')
         assert psnr(back, want) > 35
+
+        bad = striped(frame)
+        fixed = tool.unstripe(bad)
+        print(f'striped {psnr(bad, want):.1f} dB, unstriped {psnr(fixed, want):.1f} dB')
+        assert psnr(bad, want) < 30 and psnr(fixed, want) > 40
 
 
 if __name__ == '__main__':

@@ -155,16 +155,37 @@ static void write_format2(uint8_t *out, unsigned w, unsigned h, bool cr_first) {
 		for (unsigned x = 0; x < w; x++)
 			o[x] = scene_y(x, 2 * p, w, h);
 		o += w;
-		for (unsigned x = 0; x < w; x += 32, o += 64)
-			for (unsigned i = 0; i < 16; i++) {
+		for (unsigned x = 0; x < w; x += 16, o += 32) {
+			for (unsigned i = 0; i < 16; i++)
+				o[i] = scene_y(x + i, 2 * p + 1, w, h);
+			for (unsigned i = 0; i < 8; i++) {
 				uint8_t cb = scene_cb(x + 2 * i, 2 * p + 1, w, h);
 				uint8_t cr = scene_cr(x + 2 * i, 2 * p + 1, w, h);
-				o[i] = scene_y(x + i, 2 * p + 1, w, h);
 				o[16 + i] = cr_first ? cr : cb;
-				o[32 + i] = scene_y(x + 16 + i, 2 * p + 1, w, h);
-				o[48 + i] = cr_first ? cb : cr;
+				o[24 + i] = cr_first ? cb : cr;
 			}
+		}
 	}
+}
+
+/* A flat colour with Cb != Cr: the EL71's 1280x1024 stills of 2026-12-19 came out with green and
+   magenta stripes 16 columns wide when each chroma burst was read as one plane. */
+static void test_flat_colour(void) {
+	const unsigned w = 1280;
+	uint8_t pair[3 * 1280], y0[1280], y1[1280], cb[640], cr[640];
+	for (unsigned x = 0; x < w; x++)
+		pair[x] = 120;
+	for (unsigned g = 0; g < w / 16; g++) {
+		memset(pair + w + 32 * g, 121, 16);
+		memset(pair + w + 32 * g + 16, 110, 8);
+		memset(pair + w + 32 * g + 24, 150, 8);
+	}
+	struct siecamera_frame f = {pair, 1280, 2, false};
+	siecamera_frame_pair(&f, 0, y0, y1, cb, cr);
+	for (unsigned x = 0; x < w / 2; x++)
+		assert(cb[x] == 110 && cr[x] == 150);
+	for (unsigned x = 0; x < w; x++)
+		assert(y0[x] == 120 && y1[x] == 121);
 }
 
 static void test_session(void) {
@@ -288,6 +309,7 @@ int main(void) {
 	test_geometry();
 	test_session();
 	test_frames();
+	test_flat_colour();
 	printf("siecamera tests passed\n");
 	return 0;
 }

@@ -45,4 +45,8 @@ tools/siecamera_raw.py info DUMP
 tools/siecamera_raw.py render DUMP --out DIR
 tools/siecamera_raw.py render FRAME.raw --width 320 --out DIR
 tools/siecamera_raw.py render IMG_0001.bmp --from-bmp --out DIR
+tools/siecamera_raw.py unstripe IMG_0005.bmp --out IMG_0005.png
 ```
+
+`unstripe` puts the colours back into a picture decoded with each chroma burst read as one
+plane (green and magenta stripes 16 columns wide; FW89 builds of 2026-12-19). It needs Pillow.

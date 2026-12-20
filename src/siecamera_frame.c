@@ -10,11 +10,10 @@ void siecamera_frame_pair(const struct siecamera_frame *f, unsigned p, uint8_t *
 	uint8_t *first = f->cr_first ? cr : cb, *second = f->cr_first ? cb : cr;
 	memcpy(y0, s, w);
 	s += w;
-	for (unsigned x = 0; x < w; x += 32, s += 64) {
+	for (unsigned x = 0; x < w; x += 16, s += 32) {
 		memcpy(y1 + x, s, 16);
-		memcpy(first + x / 2, s + 16, 16);
-		memcpy(y1 + x + 16, s + 32, 16);
-		memcpy(second + x / 2, s + 48, 16);
+		memcpy(first + x / 2, s + 16, 8);
+		memcpy(second + x / 2, s + 24, 8);
 	}
 }
 

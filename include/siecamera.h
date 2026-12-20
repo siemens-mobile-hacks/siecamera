@@ -138,8 +138,8 @@ int siecamera_capture(struct siecamera *c, const struct siecamera_geometry *g, u
 
 /*
  * A frame as the CIF writes it in format 2 (doc/format.md): per pair of rows, the first row's
- * luma, then the second row's luma in 16-byte bursts each followed by 16 bytes of chroma,
- * alternating between the two chroma planes. width is a multiple of 32.
+ * luma, then for every 16 pixels of the second row their 16 luma samples followed by their 8
+ * samples of each chroma plane. width is a multiple of 16.
  */
 struct siecamera_frame {
 	const uint8_t *data;
