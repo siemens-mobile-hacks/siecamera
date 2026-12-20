@@ -13,6 +13,8 @@ static uint64_t now;
 static int transfers, fail_at = -1, frame_after = -1, error_after = -1;
 static uint8_t version = 0x52, writes[64][4], *dma;
 static bool pins_held, supply, missing, busy;
+/* A frame the CIF has begun: like the handset's, it ends only while the sensor clocks. */
+static bool frame_open;
 static uint32_t mclk_hz;
 static unsigned delays[32], delay_count, cleans, invalidates;
 static char last_log[160];
@@ -136,7 +138,9 @@ static void sleep_ms(void *ctx, uint32_t ms) {
 	if (ms > 1 && delay_count < 32)
 		delays[delay_count++] = ms;
 	now += ms * 1000ull;
-	regs[0x28 / 4] = busy ? 1u << 16 : 0;
+	if (supply && mclk_hz)
+		frame_open = false;
+	regs[0x28 / 4] = busy || frame_open ? 1u << 16 : 0;
 	if (((regs[0x20 / 4] >> 1) & 3) == 1) {
 		if (frame_after >= 0 && !frame_after--)
 			regs[0xa8 / 4] |= 2;
@@ -406,6 +410,13 @@ static void test_session(void) {
 	assert(siecamera_stream_take(&c, NULL, &f, NULL) == -EIO);
 	assert(!siecamera_stream_stop(&c) && !irq_on && !c.stream && !siecamera_stream_stop(&c));
 	assert(siecamera_stream_take(&c, NULL, &f, NULL) == -EINVAL);
+	/* Power down mid-frame: the stream is stopped and drained before the clock goes. */
+	assert(!siecamera_stream_start(&c, &s, &g, three));
+	frame_open = true;
+	regs[0x28 / 4] = 1u << 16;
+	assert(!siecamera_power_down(&c) && !frame_open && !c.stalled && !irq_on && !c.stream);
+	assert(!supply && !mclk_hz && !pins_held);
+	assert(!siecamera_power_up(&c));
 	c.port = &port;
 	free(streams);
 
@@ -418,8 +429,15 @@ static void test_session(void) {
 	busy = true;
 	regs[0x28 / 4] = 1u << 16;
 	assert(siecamera_power_down(&c) == -ETIMEDOUT && c.stalled && !supply && !pins_held);
-	assert(siecamera_power_up(&c) == -EBUSY);
+	assert(siecamera_power_down(&c) == -ETIMEDOUT);
+	/* Each start drains it again with the sensor clocking; once it stops the stall is over. */
+	assert(siecamera_power_up(&c) == -EBUSY && c.stalled && !c.powered && !supply && !pins_held);
 	busy = false;
+	frame_open = true;
+	regs[0x28 / 4] = 1u << 16;
+	assert(!siecamera_power_up(&c) && !c.stalled && c.powered && !frame_open);
+	assert(strstr(last_log, "CIF stopped after the sensor clock returned"));
+	assert(!siecamera_power_down(&c) && !c.powered);
 	free(dma);
 	dma = NULL;
 

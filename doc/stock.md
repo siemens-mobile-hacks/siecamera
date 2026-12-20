@@ -48,4 +48,6 @@ Capture (`A0519C78`, `A06038EC`, `A060397C`): the buffer is width x height x 3/2
 `+0x38` = size; mode 2 (prepare), then the addresses and mode 1 (one frame). Interrupt bit 1 of
 `+0xA8` is the frame, bit 2 an error (`+0x94`), acknowledged through `+0xAC`. Stop: mode 0 and
 `+0x28` bit 16 clear within 500 ms (`A0603A54`). Power-down drops MCLK and the supply first,
-then drains and releases (`A051A644`).
+then drains and releases (`A051A644`); the stock stops and drains a running stream before that, on
+its cancel path (`A051AFC4`) or the still preparation (`A051AA98`), while the sensor still clocks.
+The CIF ends a frame only while the sensor clocks it: siecamera drains first, then powers down.

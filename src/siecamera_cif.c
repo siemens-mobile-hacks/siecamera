@@ -86,7 +86,7 @@ static int drain(struct siecamera *c) {
 	uint64_t start = P(c)->time_us(P(c)->ctx);
 	while (rd(c, CIF_STAT) & CIF_STAT_BUSY) {
 		if (P(c)->time_us(P(c)->ctx) - start >= 500000) {
-			LOG(c, SIECAMERA_LOG_ERR, "camera: CIF drain timed out, restart required");
+			LOG(c, SIECAMERA_LOG_ERR, "camera: CIF drain timed out, retried at the next start");
 			c->stalled = true;
 			return -ETIMEDOUT;
 		}
@@ -95,34 +95,52 @@ static int drain(struct siecamera *c) {
 	return 0;
 }
 
-int siecamera_power_down(struct siecamera *c) {
-	if (!c->powered)
-		return c->stalled ? -ETIMEDOUT : 0;
+/* A CIF left busy ends its frame once the sensor clocks again (it writes the frame's buffer
+   meanwhile, which the caller has kept). */
+static int recover(struct siecamera *c) {
+	if (!c->stalled)
+		return 0;
+	if (drain(c))
+		return -EBUSY;
+	c->stalled = false;
+	LOG(c, SIECAMERA_LOG_INFO, "camera: CIF stopped after the sensor clock returned");
+	return 0;
+}
+
+static void power_off(struct siecamera *c) {
 	P(c)->mclk(P(c)->ctx, 0);
 	P(c)->supply(P(c)->ctx, false);
-	if (c->stream && P(c)->irq)
-		P(c)->irq(P(c)->ctx, false);
-	if (c->stream)
-		stream_log(c, c->stream);
-	c->stream = NULL;
-	int ret = drain(c);
-	c->pending = NULL;
 	clear_sources(c);
 	P(c)->pins(P(c)->ctx, false);
 	c->powered = false;
+}
+
+/* The CIF finishes its frame only while the sensor clocks it, so it is stopped before the
+   stock's power-down order (MCLK and supply off, then the drain, which finds it idle). */
+int siecamera_power_down(struct siecamera *c) {
+	if (!c->powered)
+		return c->stalled ? -ETIMEDOUT : 0;
+	int ret = c->stream ? siecamera_stream_stop(c) : drain(c);
+	if (!ret)
+		c->stalled = false;
+	c->pending = NULL;
+	power_off(c);
 	return ret;
 }
 
 int siecamera_detect(struct siecamera *c) {
 	if (c->script)
 		return 0;
-	if (c->stalled)
-		return -EBUSY;
 	if (!c->candidates)
 		return -ENODEV;
 	int ret = power_up(c, true);
 	if (ret)
 		return ret;
+	ret = recover(c);
+	if (ret) {
+		power_off(c);
+		return ret;
+	}
 	ret = sensor_probe(c);
 	int stop = siecamera_power_down(c);
 	if (!ret)
@@ -138,8 +156,6 @@ int siecamera_detect(struct siecamera *c) {
 }
 
 int siecamera_power_up(struct siecamera *c) {
-	if (c->stalled)
-		return -EBUSY;
 	if (!c->sensor)
 		return -ENODEV;
 	memset(&c->last, 0, sizeof(c->last));
@@ -153,7 +169,11 @@ int siecamera_power_up(struct siecamera *c) {
 		siecamera_power_down(c);
 		c->script = NULL;
 		c->sensor = NULL;
+		return ret;
 	}
+	ret = recover(c);
+	if (ret)
+		power_off(c);
 	return ret;
 }
 

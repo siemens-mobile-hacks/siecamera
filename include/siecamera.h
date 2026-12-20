@@ -151,10 +151,13 @@ struct siecamera_stream {
 /* Powers up for probing, probes the candidates in order, powers down. Keeps what it found; a
    second call returns at once. -ENODEV when none answers. */
 int siecamera_detect(struct siecamera *c);
-/* Power, master clock and the sensor's startup tables, in the stock's order. */
+/* Power, master clock and the sensor's startup tables, in the stock's order. After a stall the
+   CIF is drained again with the sensor clocking: -EBUSY if it still would not stop (each call
+   tries again), else the stall is over and the buffer it was writing is the caller's again. */
 int siecamera_power_up(struct siecamera *c);
-/* Clock and supply off, the CIF drained and released. -ETIMEDOUT if it would not stop: then
-   the buffer it was writing must stay allocated and the camera stays unusable (stalled). */
+/* The stream or pending frame stopped and the CIF drained while the sensor still clocks, then
+   clock and supply off and the CIF released. -ETIMEDOUT if it would not stop: then the buffer
+   it was writing must stay allocated until a power up ends the stall (stalled). */
 int siecamera_power_down(struct siecamera *c);
 /*
  * One frame into buf (siecamera_frame_bytes(g), cache-line aligned, DMA reachable), the stock's
