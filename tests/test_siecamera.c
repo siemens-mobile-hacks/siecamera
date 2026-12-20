@@ -244,8 +244,7 @@ static void test_geometry(void) {
 	siecamera_geometry(&siecamera_modes[1], 1280, 1024, &g);
 	assert(g.crop_y == 32 && g.width == 1280 && g.height == 960 && !g.reduced && g.format == 2);
 	assert(siecamera_frame_bytes(&g) == 1843200);
-	const struct siecamera_mode video = {176, 144, 14, 0, 1252, 1024};
-	siecamera_geometry(&video, 1280, 1024, &g);
+	siecamera_geometry(&siecamera_modes[3], 1280, 1024, &g);
 	assert(g.crop_w == 1248 && g.width == 176 && g.height == 144 && g.reduced && g.format == 4);
 }
 

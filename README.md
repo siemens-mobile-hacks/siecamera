@@ -20,7 +20,8 @@ caller's (FW89 keeps its own in services/encode), fed from `siecamera_image_pair
   stock's single-frame way; `siecamera_power_down` stops and releases. A CIF that will not stop
   leaves the session stalled, with the buffer still owned by the hardware.
 - **Geometry.** `siecamera_geometry` is the stock's normalization of a request into crop, scaling
-  and format; `siecamera_modes` are the stock's rows (1280x1024, 640x480, 320x240).
+  and format; `siecamera_modes` are the stock's rows (1280x1024, 640x480, 320x240, and the recording row
+  176x144 in format 4, captured raw only).
 - **Frames.** The CIF's format 2 multiplexes 4:2:0 by row pairs (`doc/format.md`).
   `siecamera_frame_pair` splits a row pair into planes; `siecamera_image_pair` also halves and
   crops; `siecamera_bgr_row` converts a row (full-range BT.601).

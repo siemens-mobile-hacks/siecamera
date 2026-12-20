@@ -11,10 +11,11 @@
 #define FRAME   2u
 #define ERROR   4u
 
-const struct siecamera_mode siecamera_modes[3] = {
+const struct siecamera_mode siecamera_modes[SIECAMERA_MODES] = {
         {1280, 1024, 0, 0, 1280, 1024},
         {640, 480, 0, 32, 1280, 960},
         {320, 240, 0, 32, 1280, 960},
+        {176, 144, 14, 0, 1252, 1024},
 };
 
 static uint32_t rd(struct siecamera *c, unsigned off) {
@@ -212,7 +213,8 @@ int siecamera_capture(struct siecamera *c, const struct siecamera_geometry *g, u
         const volatile bool *abort) {
 	if (!c->powered || c->stalled || !buf)
 		return -EINVAL;
-	if (g->format != 2 || g->width % 32 || g->height % 2)
+	if ((g->format != 2 && g->format != 4) || g->width % (g->format == 2 ? 32 : 16) ||
+	        g->height % 2)
 		return -ENOTSUP;
 	size_t size = siecamera_frame_bytes(g);
 	int ret = drain(c);

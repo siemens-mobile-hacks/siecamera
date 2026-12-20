@@ -88,8 +88,11 @@ struct siecamera_mode {
 	uint16_t crop_x, crop_y, crop_w, crop_h;
 };
 
-/* The stock's preview and still rows for a 1280 x 1024 sensor: 1280x1024, 640x480, 320x240. */
-extern const struct siecamera_mode siecamera_modes[3];
+/* The stock's preview and still rows for a 1280 x 1024 sensor: 1280x1024, 640x480, 320x240,
+   and its recording row, 176x144 (row 6 of the stock's table), which the CIF writes in format 4,
+   whose layout is unknown: it is captured only raw (siecamera_capture, a dump). */
+#define SIECAMERA_MODES 4
+extern const struct siecamera_mode siecamera_modes[SIECAMERA_MODES];
 
 /* What the CIF is programmed with, after the stock's normalization. */
 struct siecamera_geometry {
@@ -128,7 +131,8 @@ int siecamera_power_up(struct siecamera *c);
 int siecamera_power_down(struct siecamera *c);
 /*
  * One frame into buf (siecamera_frame_bytes(g), cache-line aligned, DMA reachable), the stock's
- * single-frame path. abort, if not NULL, is polled: -ECANCELED. -EIO for a CIF error,
+ * single-frame path, in format 2 or (for raw dumps) format 4, with the stock's three plane
+ * addresses. abort, if not NULL, is polled: -ECANCELED. -EIO for a CIF error,
  * -ETIMEDOUT when no frame came within a second.
  */
 int siecamera_capture(struct siecamera *c, const struct siecamera_geometry *g, uint8_t *buf,
