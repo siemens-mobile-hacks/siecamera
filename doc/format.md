@@ -33,7 +33,7 @@ two pictures show the scenes (a white wall, uniform; a basement with stairs and 
 
 The stock's OmniVision tables set COM15 (`0x40`) to 0xC1 (OV9650) and 0xC0 (OV9655): bits 7:6 =
 11, full-range output (00..FF). The frames are therefore treated as full-range BT.601, as JFIF
-stores them: `siecamera_bgr_row` and the JPEG encoder use them unchanged. The MT9M111 module's
+stores them: `siecamera_bgr_row` and the caller's encoders (FW89's JPEG) use them unchanged. The MT9M111 module's
 tables do not touch its output-format registers; the raw dump records them (page 1 0x08, 0x3A,
 0x9B) so that one hardware dump settles its range.
 
