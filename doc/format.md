@@ -5,16 +5,21 @@
 With the stock's register setup for every output larger than 0x6300 pixels (the CIF's
 `+0x20` format field 2, bits 11:10 = 1; [stock.md](stock.md)), the PMB8876 CIF writes the
 frame as one stream from the address in `+0x2C`, whatever `+0x30` and `+0x34` hold. For a
-frame W pixels wide (W a multiple of 32), each pair of rows takes 3W bytes:
+frame W pixels wide (the stock's widths are multiples of 32), each pair of rows takes 3W bytes:
 
 | Bytes | Content |
 |---|---|
 | 0 .. W-1 | the first row's luma, all W samples |
-| W .. 3W-1 | W/32 groups of 64 bytes: 16 luma samples of the second row, 16 samples of the first chroma plane, the next 16 luma samples, 16 samples of the second chroma plane |
+| W .. 3W-1 | W/16 groups of 32 bytes, one per 16 pixels of the second row: their 16 luma samples, then 8 samples of the first chroma plane, then 8 of the second |
 
-The chroma of a pair is the second row's: each chroma burst holds the 16 samples of the 32
-pixels whose luma surrounds it. The first row's chroma is dropped. A frame is H/2 such pairs,
+Each group is the 16 pixels' 4:2:2 chroma, de-interleaved: the CIF takes the sensor's
+U, V, U, V ... and writes the 8 samples that came first, then the other 8. The chroma of a pair
+is the second row's; the first row's chroma is dropped. A frame is H/2 such pairs,
 W x H x 3/2 bytes, the size the stock reserves for it.
+
+The pmb887x bsp, which names this format `MBL420` (CTRL bits 7:5 = 2), reads it the same way
+from its own hardware probes (unit/cif/input.c at commit dcbb44a). `src/cif_regs.h` mirrors the
+bsp's register and field names.
 
 Which chroma plane comes first follows the sensor's byte order: Cb first when the sensor sends
 UYVY, Cr first for VYUY ([stock.md](stock.md), "Format registers").
@@ -23,11 +28,33 @@ UYVY, Cr first for VYUY ([stock.md](stock.md), "Format registers").
 (FW89, 2026-12-19). FW89 read them as I420 and saved BMPs; inverting that conversion gives the
 bytes the CIF wrote. Over the whole 115200 bytes the autocorrelation is 0.995 at a lag of 960
 bytes (3W) and about 0.12 at 320 and 640. In every 960-byte period, bytes 0..319 are luma, then
-luma and chroma (mean 127.3) alternate every 16 bytes. The luma bursts line up with the luma row
-above them to 0.1 of a level. In a coloured scene, alternate chroma bursts differ in mean (132.1
-and 128.6) and the chroma correlates more at a lag of 32 bytes (0.84) than of 16 (0.45): the
-bursts alternate between Cb and Cr, they are not interleaved byte by byte. Decoded this way, the
-two pictures show the scenes (a white wall, uniform; a basement with stairs and a handrail).
+luma and chroma (mean 127.3) alternate every 16 bytes; the luma bursts line up with the luma row
+above them to 0.1 of a level.
+
+Inside the chroma bursts, the halves are the planes (layout corrected 2026-12-19, after 1280 x
+1024 stills decoded with each 16-byte burst as one plane showed green and magenta stripes 16
+columns wide). Calling a group's chroma burst A, the next one B, and their halves A0, A1, B0,
+B1, the 8-sample means over every group of a picture correlate:
+
+| Picture | A0-B0 | A1-B1 | A0-A1 | B0-B1 |
+|---|---|---|---|---|
+| 320 x 240 white wall (old I420 BMP, unclamped groups) | 0.88 | 0.87 | -0.13 | -0.01 |
+| 320 x 240 basement (old I420 BMP, 544 unclamped groups) | 0.93 | 0.95 | -0.90 | -0.91 |
+| 1280 x 1024 white wall (BMP) | 0.85 | 0.85 | -0.42 | -0.41 |
+| 1280 x 1024 ceiling (JPEG) | 0.77 | 0.85 | -0.53 | -0.55 |
+| 1280 x 1024 monitor (JPEG) | 0.77 | 0.85 | -0.60 | -0.65 |
+
+Under one plane per burst, A0 and A1 would be neighbouring samples of one plane and correlate
+most. In the stills read that way, Cb and Cr were equal to within 0.5 of a level in every
+16-column block while neighbouring blocks differed by 3 to 8 levels. Read with the halves as
+planes, the steps between neighbouring 16-column blocks fall from 3.2 to 0.2 (wall), 3.6 to 0.25
+(ceiling) and 7.3 to 0.4 (monitor) levels, and the stripes are gone. With the first half as Cb,
+a fingertip in the ceiling picture has Cb 121, Cr 131 (skin); with Cr first it would be teal.
+That agrees with the MT9M111's reset byte order (Cb first). The earlier reading of these
+statistics (alternate bursts differ in mean, 132.1 against 128.6) came from a picture whose
+pixels were 45% clamped; over its unclamped groups the halves differ (131.0 and 125.2) and the
+bursts do not (A0 131.0, B0 130.4). `tools/siecamera_raw.py unstripe` repairs pictures saved
+with the old reading.
 
 ## Colour range
 

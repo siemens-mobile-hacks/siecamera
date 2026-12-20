@@ -8,6 +8,8 @@
   siecamera_raw.py render BMP --from-bmp --out DIR  a 24-bit BMP saved by FW89 before the
         format fix (it read the frame as I420 with studio-range BT.601): the bytes it read are
         recovered by inverting that conversion, then rendered like a dump
+  siecamera_raw.py unstripe PICTURE --out PNG       a BMP or JPEG FW89 saved with chroma stripes
+        16 columns wide (2026-12-19 builds), with its colours put back (needs Pillow)
 
 Each interpretation is written as <format>-<width>.png: line420-cb/-cr (the CIF's format 2,
 either chroma first), i420, yv12, nv12, nv21, yuyv, uyvy, yvyu, vyuy, rgb565le, rgb565be and
@@ -111,19 +113,35 @@ def up(c, h, w):
 
 
 def line420(buf, w, cr_first):
-    """The CIF's format 2: per row pair, luma row; then luma/chroma 16-byte bursts."""
+    """The CIF's format 2: per row pair, a luma row; then per 16 pixels of the second row, 16
+    luma, 8 samples of the first chroma plane, 8 of the second."""
     pairs = len(buf) // (3 * w)
-    if w % 32 or not pairs:
+    if w % 16 or not pairs:
         return None
     p = np.frombuffer(buf[:pairs * 3 * w], np.uint8).reshape(pairs, 3 * w)
     y = np.empty((2 * pairs, w), np.uint8)
     y[0::2] = p[:, :w]
-    bursts = p[:, w:].reshape(pairs, w // 32, 4, 16)
-    y[1::2] = bursts[:, :, [0, 2], :].reshape(pairs, w)
-    a = bursts[:, :, 1, :].reshape(pairs, w // 2)
-    b = bursts[:, :, 3, :].reshape(pairs, w // 2)
+    groups = p[:, w:].reshape(pairs, w // 16, 32)
+    y[1::2] = groups[:, :, :16].reshape(pairs, w)
+    a = groups[:, :, 16:24].reshape(pairs, w // 2)
+    b = groups[:, :, 24:].reshape(pairs, w // 2)
     cb, cr = (b, a) if cr_first else (a, b)
     return ycc_to_rgb(y, up(cb, 2 * pairs, w), up(cr, 2 * pairs, w))
+
+
+def unstripe(rgb):
+    """A picture FW89 decoded between 2026-12-19 and the layout fix, which read each 16-byte
+    chroma burst as one plane (green and magenta stripes 16 columns wide), with the chroma put
+    back. Exact up to rounding for BMPs; JPEGs keep their compression error."""
+    h, w = rgb.shape[0] // 2 * 2, rgb.shape[1] // 32 * 32
+    f = rgb[:h, :w].astype(np.float64)
+    y = 0.299 * f[..., 0] + 0.587 * f[..., 1] + 0.114 * f[..., 2]
+    half = lambda c: c.reshape(h // 2, 2, w // 2, 2).mean((1, 3))
+    a = half((f[..., 2] - y) / 1.772).reshape(h // 2, w // 32, 2, 8) + 128
+    b = half((f[..., 0] - y) / 1.402).reshape(h // 2, w // 32, 2, 8) + 128
+    cb = np.stack([a[:, :, 0], b[:, :, 0]], 2).reshape(h // 2, w // 2)
+    cr = np.stack([a[:, :, 1], b[:, :, 1]], 2).reshape(h // 2, w // 2)
+    return ycc_to_rgb(y, up(cb, h, w), up(cr, h, w))
 
 
 def planar420(buf, w, swap, semi):
@@ -238,13 +256,20 @@ def from_bmp(path):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('command', choices=('info', 'render'))
+    ap.add_argument('command', choices=('info', 'render', 'unstripe'))
     ap.add_argument('file')
     ap.add_argument('--out')
     ap.add_argument('--width', type=int)
     ap.add_argument('--height', type=int)
     ap.add_argument('--from-bmp', action='store_true')
     a = ap.parse_args(argv)
+    if a.command == 'unstripe':
+        if not a.out:
+            ap.error('unstripe needs --out')
+        from PIL import Image
+        png(a.out, unstripe(np.asarray(Image.open(a.file).convert('RGB'))))
+        print(a.out)
+        return 0
     data = Path(a.file).read_bytes()
     if a.from_bmp:
         buf, width, height, clamped = from_bmp(a.file)
