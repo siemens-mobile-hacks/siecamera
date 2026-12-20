@@ -12,6 +12,7 @@ int sensor_probe(struct siecamera *c);
 int sensor_program(struct siecamera *c);
 /* Up to SIECAMERA_DUMP_SENSOR_MAX entries of page, reg, value high, value low. */
 size_t sensor_registers(struct siecamera *c, uint8_t *out);
+int sensor_video(struct siecamera *c, bool on);
 
 /* Writes value in decimal after an optional separator; returns the characters written. */
 static inline size_t fmt_uint(char *out, unsigned value, char sep) {

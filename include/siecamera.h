@@ -126,6 +126,9 @@ struct siecamera {
 	size_t pending_size;
 	uint64_t pending_us;
 	struct siecamera_stream *stream; /* while one runs */
+	bool video;                      /* the video timing is on (siecamera_video_timing) */
+	uint16_t saved[8];               /* the stock's timing registers it replaced */
+	uint32_t frame_us;               /* the sensor's frame period the registers give, 0: unknown */
 };
 
 /* A stream: one frame after another into three buffers, each restarted from the FRAME interrupt
@@ -141,6 +144,8 @@ struct siecamera_stream {
 	volatile int error;
 	volatile uint64_t ready_us; /* when the ready frame ended */
 	volatile uint32_t frames, missed;
+	volatile uint64_t first_us;    /* when the first frame ended */
+	volatile uint32_t shortest_us; /* the shortest time between two frames: the sensor's period */
 };
 
 /* Powers up for probing, probes the candidates in order, powers down. Keeps what it found; a
@@ -181,6 +186,17 @@ int siecamera_stream_take(
 int siecamera_stream_stop(struct siecamera *c);
 /* The CIF's FRAME or ERR interrupt. */
 void siecamera_stream_isr(struct siecamera *c);
+/*
+ * The sensor's timing for video (doc/sensors.md), on or back to the stock's for stills. The
+ * stock's tables run the sensors below their datasheets' SXGA rate (OV9650/OV9655: 320 dummy
+ * pixels a line, 12.4 frames/s; MT9M111: 69 ms a frame); on, they read out at least 15 frames/s
+ * at the same size and field of view: the OmniVision sensors without dummy pixels (and in night
+ * mode, which may halve the rate in the dark), the MT9M111 with the least horizontal and less
+ * vertical blanking. The exposure, in rows, is rescaled both ways so it keeps its time, and so
+ * is the flicker filter's step. Returns 1 when the timing changed (the next frame may be mixed:
+ * skip it), 0 when it already was so, or an I2C error. Power up starts with the stock's.
+ */
+int siecamera_video_timing(struct siecamera *c, bool on);
 
 /* --- Frames --------------------------------------------------------------------------------- */
 

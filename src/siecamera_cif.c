@@ -79,6 +79,8 @@ static int power_up(struct siecamera *c, bool probe) {
 	return 0;
 }
 
+static void stream_log(struct siecamera *c, const struct siecamera_stream *s);
+
 static int drain(struct siecamera *c) {
 	field(c, CIF_CTRL, CTRL_BITS, CIF_CTRL_MODE, CIF_CTRL_MODE_STOP);
 	uint64_t start = P(c)->time_us(P(c)->ctx);
@@ -100,6 +102,8 @@ int siecamera_power_down(struct siecamera *c) {
 	P(c)->supply(P(c)->ctx, false);
 	if (c->stream && P(c)->irq)
 		P(c)->irq(P(c)->ctx, false);
+	if (c->stream)
+		stream_log(c, c->stream);
 	c->stream = NULL;
 	int ret = drain(c);
 	c->pending = NULL;
@@ -139,6 +143,8 @@ int siecamera_power_up(struct siecamera *c) {
 	if (!c->sensor)
 		return -ENODEV;
 	memset(&c->last, 0, sizeof(c->last));
+	c->video = false;
+	c->frame_us = 0;
 	int ret = power_up(c, false);
 	if (ret)
 		return ret;
@@ -412,8 +418,13 @@ void siecamera_stream_isr(struct siecamera *c) {
 	if (s->writing >= 0) {
 		if (s->ready >= 0)
 			s->missed++;
+		uint64_t now = P(c)->time_us(P(c)->ctx);
+		if (!s->frames)
+			s->first_us = now;
+		else if (!s->shortest_us || now - s->ready_us < s->shortest_us)
+			s->shortest_us = (uint32_t)(now - s->ready_us);
 		s->ready = s->writing;
-		s->ready_us = P(c)->time_us(P(c)->ctx);
+		s->ready_us = now;
 		s->frames++;
 		c->frames++;
 	}
@@ -465,12 +476,36 @@ int siecamera_stream_take(
 	}
 }
 
+static void stream_log(struct siecamera *c, const struct siecamera_stream *s) {
+	if (s->frames > 1) {
+		uint32_t mean = (uint32_t)((s->ready_us - s->first_us) / (s->frames - 1));
+		LOG(c, SIECAMERA_LOG_INFO,
+		        "camera: stream %lu frames, %lu.%lu ms apart (shortest %lu.%lu), %lu not taken",
+		        (unsigned long)s->frames, (unsigned long)(mean / 1000),
+		        (unsigned long)(mean / 100 % 10), (unsigned long)(s->shortest_us / 1000),
+		        (unsigned long)(s->shortest_us / 100 % 10), (unsigned long)s->missed);
+	}
+}
+
 int siecamera_stream_stop(struct siecamera *c) {
-	if (!c->stream)
+	struct siecamera_stream *s = c->stream;
+	if (!s)
 		return 0;
 	P(c)->irq(P(c)->ctx, false);
 	unsigned long irq = P(c)->lock(P(c)->ctx);
 	c->stream = NULL;
 	P(c)->unlock(P(c)->ctx, irq);
+	stream_log(c, s);
 	return drain(c);
+}
+
+int siecamera_video_timing(struct siecamera *c, bool on) {
+	if (!c->powered || !c->sensor)
+		return -EINVAL;
+	if (c->video == on)
+		return 0;
+	int ret = sensor_video(c, on);
+	if (!ret)
+		c->video = on;
+	return ret ? ret : 1;
 }

@@ -20,6 +20,8 @@ caller's (FW89 keeps its own in services/encode), fed from `siecamera_image_pair
   stock's single-frame way (also in halves, `siecamera_capture_start` and `_wait`, so a frame is
   read while the next is written); `siecamera_stream_*` takes the sensor's every frame into three
   buffers, the CIF restarted from its FRAME interrupt (`siecamera_stream_isr`, the port's `irq`);
+  `siecamera_video_timing` switches the sensor between the stock's timing (stills) and its
+  datasheet's SXGA rate for video, at least 15 frames/s (`doc/sensors.md`);
   `siecamera_power_down` stops and releases. A CIF that will not stop leaves the session stalled,
   with the buffer still owned by the hardware.
 - **Geometry.** `siecamera_geometry` is the stock's normalization of a request into crop, scaling

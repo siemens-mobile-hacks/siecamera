@@ -53,27 +53,56 @@ static void mclk(void *ctx, uint32_t hz) {
 	mclk_hz = hz;
 }
 
+/* The sensors' registers: what was written, else the register's own number. */
+static uint16_t omni_mem[256], micron_mem[3][256];
+static bool omni_set[256], micron_set[3][256];
+static unsigned micron_page;
+
 static int i2c(void *ctx, uint8_t addr, uint8_t reg, bool read, uint8_t *data, size_t n) {
 	(void)ctx;
 	assert(supply && mclk_hz);
 	assert(n == (addr == 0x30 ? 1u : 2u));
-	assert(transfers < 64);
 	int index = transfers++;
 	if (index == fail_at || missing)
 		return -EIO;
 	if (!read) {
-		writes[index][0] = reg;
-		memcpy(writes[index] + 1, data, n);
+		if (index < 64) {
+			writes[index][0] = reg;
+			memcpy(writes[index] + 1, data, n);
+		}
+		if (addr == 0x30) {
+			omni_mem[reg] = data[0];
+			omni_set[reg] = true;
+		} else if (reg == 0xf0) {
+			micron_page = data[1] % 3;
+		} else {
+			micron_mem[micron_page][reg] = (uint16_t)(data[0] << 8 | data[1]);
+			micron_set[micron_page][reg] = true;
+		}
 	} else if (addr == 0x30) {
-		data[0] = reg == 10 ? 0x96 : reg == 11 ? version : reg;
+		data[0] = reg == 10       ? 0x96
+		          : reg == 11     ? version
+		          : omni_set[reg] ? (uint8_t)omni_mem[reg]
+		                          : reg;
 	} else if (reg == 0xff) {
 		data[0] = 0x14;
 		data[1] = 0x3a;
 	} else {
-		data[0] = 0;
-		data[1] = reg;
+		uint16_t v = micron_set[micron_page][reg] ? micron_mem[micron_page][reg] : reg;
+		data[0] = (uint8_t)(v >> 8);
+		data[1] = (uint8_t)v;
 	}
 	return 0;
+}
+
+static void omni_preset(uint8_t reg, uint8_t v) {
+	omni_mem[reg] = v;
+	omni_set[reg] = true;
+}
+
+static void micron_preset(unsigned pg, uint8_t reg, uint16_t v) {
+	micron_mem[pg][reg] = v;
+	micron_set[pg][reg] = true;
 }
 
 static unsigned long lock(void *ctx) {
@@ -217,6 +246,70 @@ static void test_flat_colour(void) {
 		assert(cb[x] == 110 && cr[x] == 150);
 	for (unsigned x = 0; x < w; x++)
 		assert(y0[x] == 120 && y1[x] == 121);
+}
+
+/* The video timing: the stock's tables' timing registers swapped for the datasheets' and back,
+   the exposure and flicker step rescaled to keep their time. */
+static void test_video_timing(void) {
+	static const uint8_t one[] = {1, 0x12, 0x00};
+	static const uint8_t tables[] = {0};
+	const struct siecamera_script ov[] = {{9, one, sizeof(one), tables, 1}, {0, NULL, 0, NULL, 0}};
+	struct siecamera c = {.port = &port, .candidates = ov};
+	version = 0x52;
+	assert(!siecamera_detect(&c) && c.sensor->id == 9);
+	assert(siecamera_video_timing(&c, true) == -EINVAL);
+	assert(!siecamera_power_up(&c));
+	omni_preset(0x2a, 0x10); /* 320 dummy pixels */
+	omni_preset(0x2b, 0x40);
+	omni_preset(0x3b, 0x01); /* manual banding */
+	omni_preset(0x6a, 0x3e);
+	omni_preset(0x2d, 0);
+	omni_preset(0x2e, 0);
+	omni_preset(0x11, 0x80);
+	omni_preset(0xa1, 0x00); /* 256 rows of exposure */
+	omni_preset(0x10, 0x40);
+	omni_preset(0x04, 0x00);
+	assert(siecamera_video_timing(&c, true) == 1 && c.video && c.frame_us == 66500);
+	assert(omni_mem[0x2a] == 0 && omni_mem[0x2b] == 0 && omni_mem[0x6a] == 75);
+	assert(omni_mem[0x3b] == 0xa1);
+	/* 256 rows of 1840 pixel times are 310 of 1520. */
+	assert(omni_mem[0x10] == 310 >> 2 && (omni_mem[0x04] & 3) == (310 & 3) && !omni_mem[0xa1]);
+	assert(strstr(last_log, "OV9650 video timing on: dummy pixels 0, banding 75 rows"));
+	assert(!siecamera_video_timing(&c, true));
+	omni_preset(0x2d, 0x40); /* night mode added dummy lines */
+	assert(siecamera_video_timing(&c, false) == 1 && !c.video && c.frame_us == 80500);
+	assert(omni_mem[0x2a] == 0x10 && omni_mem[0x2b] == 0x40 && omni_mem[0x6a] == 0x3e);
+	assert(omni_mem[0x3b] == 0x01 && omni_mem[0x2d] == 0 && omni_mem[0x10] == 0x40);
+	assert(!siecamera_power_down(&c));
+
+	static const uint8_t micron[] = {1, 0x0d, 0, 0x08, 0};
+	const struct siecamera_script mt[] = {
+	        {10, micron, sizeof(micron), tables, 1}, {0, NULL, 0, NULL, 0}};
+	struct siecamera m = {.port = &port, .candidates = mt};
+	assert(!siecamera_detect(&m) && m.sensor->id == 10 && !siecamera_power_up(&m));
+	micron_preset(0, 0x05, 236);
+	micron_preset(0, 0x06, 54);
+	micron_preset(0, 0x08, 566);
+	micron_preset(2, 0x57, 524);
+	micron_preset(2, 0x58, 629);
+	micron_preset(2, 0x59, 524);
+	micron_preset(2, 0x5a, 629);
+	micron_preset(0, 0x09, 1000);
+	micron_preset(0, 0xc8, 0x000b);
+	assert(siecamera_video_timing(&m, true) == 1 && m.frame_us == 65435);
+	assert(micron_mem[0][0x05] == 202 && micron_mem[0][0x06] == 22 && micron_mem[0][0x08] == 22);
+	assert(micron_mem[2][0x57] == 536 && micron_mem[2][0x58] == 643 && micron_mem[2][0x5a] == 643);
+	assert(micron_mem[0][0x09] == 1023 && micron_page == 0);
+	assert(strstr(last_log, "horizontal blanking 202, vertical 22 (A 22), context 000b, 65.4 ms"));
+	assert(siecamera_video_timing(&m, false) == 1 && m.frame_us == 68961);
+	assert(micron_mem[0][0x05] == 236 && micron_mem[0][0x06] == 54 && micron_mem[0][0x08] == 566);
+	assert(micron_mem[2][0x58] == 629 && micron_mem[0][0x09] == 1000);
+	/* Power up starts again from the stock's timing. */
+	assert(!siecamera_power_down(&m) && !siecamera_power_up(&m) && !m.video);
+	assert(!siecamera_power_down(&m));
+	memset(omni_set, 0, sizeof(omni_set));
+	memset(micron_set, 0, sizeof(micron_set));
+	transfers = delay_count = 0;
 }
 
 static void test_session(void) {
@@ -404,6 +497,7 @@ static void test_frames(void) {
 }
 
 int main(void) {
+	test_video_timing();
 	test_geometry();
 	test_session();
 	test_frames();
