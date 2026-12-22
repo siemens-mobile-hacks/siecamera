@@ -316,6 +316,51 @@ static void test_video_timing(void) {
 	transfers = delay_count = 0;
 }
 
+/* One failed transfer at every point of a switch: the stock's registers come back all the same,
+   from a retry in either direction. */
+static void test_video_timing_error(void) {
+	static const uint8_t one[] = {1, 0x12, 0x00}, micron[] = {1, 0x0d, 0, 0x08, 0};
+	static const uint8_t tables[] = {0};
+	static const uint8_t omni[][2] = {
+	        {0x2a, 0x10}, {0x2b, 0x40}, {0x3b, 0x01}, {0x6a, 0x3e}, {0x2d, 0}, {0x2e, 0}};
+	static const uint16_t mt[][3] = {{0, 0x05, 236}, {0, 0x06, 54}, {0, 0x08, 566}, {2, 0x57, 524},
+	        {2, 0x58, 629}, {2, 0x59, 524}, {2, 0x5a, 629}};
+	const struct siecamera_script scripts[2][2] = {
+	        {{9, one, sizeof(one), tables, 1}, {0, NULL, 0, NULL, 0}},
+	        {{10, micron, sizeof(micron), tables, 1}, {0, NULL, 0, NULL, 0}}};
+	version = 0x52;
+	for (unsigned way = 0; way < 6; way++) {
+		bool is_micron = way & 1, off = way / 2 == 1, retry = way / 2 == 2;
+		for (int k = 0;; k++) {
+			struct siecamera c = {.port = &port, .candidates = scripts[is_micron]};
+			assert(!siecamera_detect(&c) && !siecamera_power_up(&c));
+			for (unsigned i = 0; i < sizeof(omni) / sizeof(omni[0]); i++)
+				omni_preset(omni[i][0], omni[i][1]);
+			for (unsigned i = 0; i < sizeof(mt) / sizeof(mt[0]); i++)
+				micron_preset(mt[i][0], (uint8_t)mt[i][1], mt[i][2]);
+			if (off)
+				assert(siecamera_video_timing(&c, true) == 1);
+			fail_at = transfers + k;
+			int ret = siecamera_video_timing(&c, !off);
+			fail_at = -1;
+			if (retry && ret < 0)
+				assert(siecamera_video_timing(&c, true) == 1);
+			assert(siecamera_video_timing(&c, false) >= 0 && !c.video);
+			for (unsigned i = 0; !is_micron && i < sizeof(omni) / sizeof(omni[0]); i++)
+				assert(omni_mem[omni[i][0]] == omni[i][1]);
+			for (unsigned i = 0; is_micron && i < sizeof(mt) / sizeof(mt[0]); i++)
+				assert(micron_mem[mt[i][0]][mt[i][1]] == mt[i][2]);
+			assert(!siecamera_video_timing(&c, false));
+			assert(!siecamera_power_down(&c));
+			if (ret == 1 && k > 40)
+				break;
+		}
+	}
+	memset(omni_set, 0, sizeof(omni_set));
+	memset(micron_set, 0, sizeof(micron_set));
+	transfers = delay_count = 0;
+}
+
 static void test_session(void) {
 	static const uint8_t tables[] = {0, 23};
 	static const uint8_t micron[] = {
@@ -516,6 +561,7 @@ static void test_frames(void) {
 
 int main(void) {
 	test_video_timing();
+	test_video_timing_error();
 	test_geometry();
 	test_session();
 	test_frames();

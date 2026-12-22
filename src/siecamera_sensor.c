@@ -221,7 +221,8 @@ static int omni_exposure(struct siecamera *c, uint32_t num, uint32_t den) {
 static int omni_video(struct siecamera *c, bool on) {
 	uint16_t *s = c->saved;
 	int ret = 0;
-	if (on) {
+	bool mixed = c->timing_mixed;
+	if (on && !mixed) {
 		for (unsigned i = 0; !ret && i < sizeof(omni_saved); i++) {
 			uint8_t v;
 			ret = omni_read(c, omni_saved[i], &v);
@@ -235,6 +236,7 @@ static int omni_video(struct siecamera *c, bool on) {
 	/* Manual banding (OV9650 COM11[0]): MBD rows of the stock's line, the same time in ours. */
 	bool manual = c->sensor->id == 9 && (s[O_COM11] & 1);
 	uint32_t mbd = scale(s[O_MBD], stock, OMNI_LINE);
+	c->timing_mixed = true;
 	if (on) {
 		ret = omni_write(c, 0x2a, (uint8_t)(s[O_EXHCH] & 0x0f));
 		if (!ret)
@@ -244,12 +246,12 @@ static int omni_video(struct siecamera *c, bool on) {
 		/* Night mode, at most half the frame rate: COM11[7], [6:5] = 01. */
 		if (!ret)
 			ret = omni_write(c, 0x3b, (uint8_t)((s[O_COM11] & 0x1f) | 0xa0));
-		if (!ret)
+		if (!ret && !mixed)
 			ret = omni_exposure(c, stock, OMNI_LINE);
 	} else {
 		for (unsigned i = 0; !ret && i < sizeof(omni_saved); i++)
 			ret = omni_write(c, omni_saved[i], (uint8_t)s[i]);
-		if (!ret)
+		if (!ret && !mixed)
 			ret = omni_exposure(c, OMNI_LINE, stock);
 	}
 	if (ret)
@@ -294,7 +296,8 @@ static const uint8_t micron_saved[][2] = {
 static int micron_video(struct siecamera *c, bool on) {
 	uint16_t *s = c->saved;
 	int ret = 0;
-	for (unsigned i = 0; on && !ret && i < MICRON_SAVED; i++)
+	bool mixed = c->timing_mixed;
+	for (unsigned i = 0; on && !mixed && !ret && i < MICRON_SAVED; i++)
 		ret = micron_read(c, micron_saved[i][0], micron_saved[i][1], &s[i]);
 	if (ret)
 		return ret;
@@ -302,6 +305,7 @@ static int micron_video(struct siecamera *c, bool on) {
 	if (s[M_HB_B] < MICRON_HBLANK)
 		ours = stock;
 	uint32_t from = on ? stock : ours, to = on ? ours : stock;
+	c->timing_mixed = true;
 	if (on) {
 		uint16_t v[MICRON_SAVED] = {(uint16_t)(ours - MICRON_ROW), MICRON_VBLANK, MICRON_VBLANK};
 		/* The flicker filter's zone 4 widths, in rows: the same time with the shorter row. */
@@ -315,9 +319,9 @@ static int micron_video(struct siecamera *c, bool on) {
 	}
 	/* The shutter width (R9:0), in rows. */
 	uint16_t shutter;
-	if (!ret)
+	if (!ret && !mixed)
 		ret = micron_read(c, 0, 0x09, &shutter);
-	if (!ret) {
+	if (!ret && !mixed) {
 		uint32_t rows = scale(shutter, from, to);
 		ret = micron_write(c, 0, 0x09, (uint16_t)(rows > 0xffff ? 0xffff : rows));
 	}

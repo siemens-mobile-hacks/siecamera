@@ -159,7 +159,7 @@ int siecamera_power_up(struct siecamera *c) {
 	if (!c->sensor)
 		return -ENODEV;
 	memset(&c->last, 0, sizeof(c->last));
-	c->video = false;
+	c->video = c->timing_mixed = false;
 	c->frame_us = 0;
 	int ret = power_up(c, false);
 	if (ret)
@@ -522,10 +522,12 @@ int siecamera_stream_stop(struct siecamera *c) {
 int siecamera_video_timing(struct siecamera *c, bool on) {
 	if (!c->powered || !c->sensor)
 		return -EINVAL;
-	if (c->video == on)
+	if (c->video == on && !c->timing_mixed)
 		return 0;
 	int ret = sensor_video(c, on);
-	if (!ret)
-		c->video = on;
-	return ret ? ret : 1;
+	if (ret)
+		return ret;
+	c->video = on;
+	c->timing_mixed = false;
+	return 1;
 }

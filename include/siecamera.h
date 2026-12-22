@@ -127,6 +127,7 @@ struct siecamera {
 	uint64_t pending_us;
 	struct siecamera_stream *stream; /* while one runs */
 	bool video;                      /* the video timing is on (siecamera_video_timing) */
+	bool timing_mixed;               /* a switch failed partway: saved still holds the stock's */
 	uint16_t saved[8];               /* the stock's timing registers it replaced */
 	uint32_t frame_us;               /* the sensor's frame period the registers give, 0: unknown */
 };
@@ -197,7 +198,9 @@ void siecamera_stream_isr(struct siecamera *c);
  * mode, which may halve the rate in the dark), the MT9M111 with the least horizontal and less
  * vertical blanking. The exposure, in rows, is rescaled both ways so it keeps its time, and so
  * is the flicker filter's step. Returns 1 when the timing changed (the next frame may be mixed:
- * skip it), 0 when it already was so, or an I2C error. Power up starts with the stock's.
+ * skip it), 0 when it already was so, or an I2C error: the next call in either direction then
+ * writes every register again (the exposure is left to the sensor's AEC). Power up starts with
+ * the stock's.
  */
 int siecamera_video_timing(struct siecamera *c, bool on);
 

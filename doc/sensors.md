@@ -5,6 +5,10 @@ switches to the datasheets' own SXGA timing for video and the viewfinder, at the
 1280 x 1024 read-out, and `false` restores the stock's values for stills. Exposure and flicker
 steps are counted in rows, so they are rescaled at each switch to keep their time.
 
+When a transfer fails partway, the stock's values read before the first write are kept, and the next
+switch in either direction writes every register again. The exposure is not rescaled then: how far the
+failed switch got is unknown, and the sensor's own exposure control sets it within a few frames.
+
 | Sensor | Stock | Video timing | Frame |
 |---|---|---|---|
 | OV9650 (9) | 320 dummy pixels (EXHCH 0x10, EXHCL 0x40): 80.5 ms | no dummy pixels; manual banding step MBD x 1840/1520; night mode at most 1/2 (COM11 \| 0xA0); AEC rescaled | 66.5 ms |
