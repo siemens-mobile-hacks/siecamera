@@ -1,11 +1,14 @@
 # What the CIF writes
 
+The byte layout of the frames the PMB8876 camera interface (CIF) writes to memory, their colour
+range, and the raw dump format siecamera defines for examining them.
+
 ## Format 2: 4:2:0 multiplexed by row pairs
 
-With the stock's register setup for every output larger than 0x6300 pixels (the CIF's
-`+0x20` format field 2, bits 11:10 = 1; [stock.md](stock.md)), the PMB8876 CIF writes the
-frame as one stream from the address in `+0x2C`, whatever `+0x30` and `+0x34` hold. For a
-frame W pixels wide (the stock's widths are multiples of 32), each pair of rows takes 3W bytes:
+With the stock's register setup for every output larger than 0x6300 pixels (`+0x20` format field,
+bits 7:5, = 2 and bits 11:10 = 1; [stock.md](stock.md#cif)), the CIF writes the frame as one stream
+from the address in `+0x2C`, whatever `+0x30` and `+0x34` hold. For a frame W pixels wide (the
+stock's widths in this format are multiples of 32), each pair of rows takes 3W bytes:
 
 | Bytes | Content |
 |---|---|
@@ -17,60 +20,64 @@ U, V, U, V ... and writes the 8 samples that came first, then the other 8. The c
 is the second row's; the first row's chroma is dropped. A frame is H/2 such pairs,
 W x H x 3/2 bytes, the size the stock reserves for it.
 
-The pmb887x bsp, which names this format `MBL420` (CTRL bits 7:5 = 2), reads it the same way
-from its own hardware probes (unit/cif/input.c at commit dcbb44a). `src/cif_regs.h` mirrors the
-bsp's register and field names.
-
 Which chroma plane comes first follows the sensor's byte order: Cb first when the sensor sends
-UYVY, Cr first for VYUY ([stock.md](stock.md), "Format registers").
+UYVY, Cr first for VYUY ([stock.md](stock.md#sensors)).
 
-**Evidence.** An EL71 (sensor 10, MT9M111 module) captured 320 x 240 frames with this setup
-(FW89, 2026-12-19). FW89 read them as I420 and saved BMPs; inverting that conversion gives the
-bytes the CIF wrote. Over the whole 115200 bytes the autocorrelation is 0.995 at a lag of 960
-bytes (3W) and about 0.12 at 320 and 640. In every 960-byte period, bytes 0..319 are luma, then
-luma and chroma (mean 127.3) alternate every 16 bytes; the luma bursts line up with the luma row
-above them to 0.1 of a level.
+The pmb887x bsp, which names this format `MBL420`, reads it the same way from its own hardware
+probes (`mbl420_chroma` in unit/cif/input.c at commit dcbb44a). `src/cif_regs.h` mirrors the bsp's
+register and field names.
 
-Inside the chroma bursts, the halves are the planes (layout corrected 2026-12-19, after 1280 x
-1024 stills decoded with each 16-byte burst as one plane showed green and magenta stripes 16
-columns wide). Calling a group's chroma burst A, the next one B, and their halves A0, A1, B0,
-B1, the 8-sample means over every group of a picture correlate:
+**Evidence.** Frames from an EL71 with sensor 10 (MT9M111 module), captured with this setup.
 
-| Picture | A0-B0 | A1-B1 | A0-A1 | B0-B1 |
-|---|---|---|---|---|
-| 320 x 240 white wall (old I420 BMP, unclamped groups) | 0.88 | 0.87 | -0.13 | -0.01 |
-| 320 x 240 basement (old I420 BMP, 544 unclamped groups) | 0.93 | 0.95 | -0.90 | -0.91 |
-| 1280 x 1024 white wall (BMP) | 0.85 | 0.85 | -0.42 | -0.41 |
-| 1280 x 1024 ceiling (JPEG) | 0.77 | 0.85 | -0.53 | -0.55 |
-| 1280 x 1024 monitor (JPEG) | 0.77 | 0.85 | -0.60 | -0.65 |
+- *Row pairs.* Over a whole 320 x 240 frame (115200 bytes) the autocorrelation is 0.995 at a lag of
+  960 bytes (3W) and about 0.12 at 320 and 640. In every 960-byte period, bytes 0..319 are luma,
+  then luma and chroma (mean 127.3) alternate every 16 bytes. The luma bursts line up with the luma
+  row above them to 0.1 of a level.
+- *Two planes in each 16-byte chroma burst.* Call a group's chroma burst A, the next one B, and
+  their halves A0, A1, B0, B1. The 8-sample means over every group of a picture correlate:
 
-Under one plane per burst, A0 and A1 would be neighbouring samples of one plane and correlate
-most. In the stills read that way, Cb and Cr were equal to within 0.5 of a level in every
-16-column block while neighbouring blocks differed by 3 to 8 levels. Read with the halves as
-planes, the steps between neighbouring 16-column blocks fall from 3.2 to 0.2 (wall), 3.6 to 0.25
-(ceiling) and 7.3 to 0.4 (monitor) levels, and the stripes are gone. With the first half as Cb,
-a fingertip in the ceiling picture has Cb 121, Cr 131 (skin); with Cr first it would be teal.
-That agrees with the MT9M111's reset byte order (Cb first). The earlier reading of these
-statistics (alternate bursts differ in mean, 132.1 against 128.6) came from a picture whose
-pixels were 45% clamped; over its unclamped groups the halves differ (131.0 and 125.2) and the
-bursts do not (A0 131.0, B0 130.4). `tools/siecamera_raw.py unstripe` repairs pictures saved
-with the old reading.
+  | Picture | A0-B0 | A1-B1 | A0-A1 | B0-B1 |
+  |---|---|---|---|---|
+  | 320 x 240 white wall (BMP, unclamped groups) | 0.88 | 0.87 | -0.13 | -0.01 |
+  | 320 x 240 dim room (BMP, 544 unclamped groups) | 0.93 | 0.95 | -0.90 | -0.91 |
+  | 1280 x 1024 white wall (BMP) | 0.85 | 0.85 | -0.42 | -0.41 |
+  | 1280 x 1024 ceiling (JPEG) | 0.77 | 0.85 | -0.53 | -0.55 |
+  | 1280 x 1024 monitor (JPEG) | 0.77 | 0.85 | -0.60 | -0.65 |
+
+  If a burst were one plane, A0 and A1 would be neighbouring samples of it and correlate most.
+- *The stripes a wrong reading gives.* Reading each burst as 16 samples of one plane gives green and
+  magenta stripes 16 columns wide: Cb and Cr come out equal to within 0.5 of a level in every
+  16-column block, while neighbouring blocks differ by 3 to 8 levels. With the halves as planes, the
+  steps between neighbouring blocks fall from 3.2 to 0.2 (wall), 3.6 to 0.25 (ceiling) and 7.3 to
+  0.4 (monitor) levels.
+- *Cb first on sensor 10.* With the first half as Cb, a fingertip in the ceiling picture has Cb 121,
+  Cr 131 (skin); with Cr first it would be teal. This agrees with the MT9M111's reset byte order.
+
+The Cr-first order of the OV9655 comes from its register setup and has not been checked on a phone.
 
 ## Colour range
 
-The stock's OmniVision tables set COM15 (`0x40`) to 0xC1 (OV9650) and 0xC0 (OV9655): bits 7:6 =
-11, full-range output (00..FF). The frames are therefore treated as full-range BT.601, as JFIF
-stores them: `siecamera_bgr_row` and the caller's encoders (FW89's JPEG) use them unchanged. The MT9M111 module's
-tables do not touch its output-format registers; the raw dump records them (page 1 0x08, 0x3A,
-0x9B) so that one hardware dump settles its range.
+The stock's OmniVision tables set COM15 (`0x40`) to 0xC1 (OV9650) and 0xC0 (OV9655): bits 7:6 = 11,
+full-range output (00..FF). The frames are therefore treated as full-range BT.601, as JFIF stores
+them: `siecamera_bgr_row` and the caller's encoders use the samples unchanged. The MT9M111 module's
+tables do not touch its output-format registers, so its range is assumed, not established. A raw
+dump records those registers (page 1 0x08, 0x3A, 0x9B).
 
 ## Other formats
 
 The stock uses format 4 only when the output is 0x6300 pixels or fewer (`A0603B40`): its
-176 x 144 recording row and smaller previews. What format 4 writes has not been observed; siecamera
-refuses to capture in it (-ENOTSUP). `tools/siecamera_raw.py` renders a dump under every
-plausible layout (I420, YV12, NV12, NV21, the four packed 4:2:2 orders, RGB565 both ways, grey) at
-several widths, for formats not yet understood.
+176 x 144 recording row and smaller previews. The bsp names it `PLANAR420`. Its hardware probe
+(unit/cif/format.c at commit dcbb44a) finds that it writes three planes, W x H bytes at `+0x2C` and
+W x H / 4 at each of `+0x30` and `+0x34`. How the samples are ordered within the planes has not been
+checked on a phone's frame, and siecamera does not decode this format:
+
+- `siecamera_capture` takes a format 4 frame, for raw dumps only;
+- `siecamera_stream_start` refuses it (-ENOTSUP), and so does any capture in a format other than
+  2 or 4.
+
+`tools/siecamera_raw.py` renders a dump under every plausible layout (format 2 with either chroma
+first, I420, YV12, NV12, NV21, the four packed 4:2:2 orders, RGB565 both ways, grey) at several
+widths.
 
 ## Raw dumps
 
@@ -85,13 +92,15 @@ several widths, for formats not yet understood.
 | 14 | 1 | 1 when the sensor's setup sends Cr first |
 | 15 | 1 | 1 when the CIF scaled down |
 | 16 | 4 | frame bytes |
-| 20 | 2 x 4 | crop x, y, width, height |
+| 20 | 4 x 2 | crop x, y, width, height |
 | 28 | 4 | N, CIF words that follow (44: +0x00 .. +0xAC) |
 | 32 | 4 N | the CIF's registers, read after the frame |
-| 32 + 4N | 4 | M, sensor registers that follow |
+| 32 + 4N | 4 | M, sensor registers that follow (0 when the camera is off) |
 | 36 + 4N | 4 M | page (0 for OmniVision), register, value (LE16) |
 | 36 + 4N + 4M | | the frame |
 
-The sensor registers are its identity and output-format registers: OmniVision 0x0A, 0x0B, 0x04,
-0x0C, 0x11, 0x12, 0x15, 0x17..0x1A, 0x32, 0x03, 0x3A, 0x3D, 0x40; MT9M111 page 0 0x00, 0x03,
-0x04, 0x20, 0x21, 0xC8 and page 1 0x06, 0x08, 0x3A, 0x9B, 0xA5..0xAA.
+The sensor registers are its identity and output-format registers. One that could not be read has
+the value 0xFFFF (MT9M111) or 0x00FF (OmniVision).
+
+- OmniVision: 0x0A, 0x0B, 0x04, 0x0C, 0x11, 0x12, 0x15, 0x17..0x1A, 0x32, 0x03, 0x3A, 0x3D, 0x40.
+- MT9M111: page 0 0x00, 0x03, 0x04, 0x20, 0x21, 0xC8 and page 1 0x06, 0x08, 0x3A, 0x9B, 0xA5..0xAA.

@@ -110,7 +110,7 @@ int sensor_program(struct siecamera *c) {
 	return 0;
 }
 
-/* The identity and output-format registers, doc/stock.md "Format registers". */
+/* The identity and output-format registers, doc/format.md "Raw dumps". */
 static const uint8_t omni_regs[] = {0x0a, 0x0b, 0x04, 0x0c, 0x11, 0x12, 0x15, 0x17, 0x18, 0x19,
         0x1a, 0x32, 0x03, 0x3a, 0x3d, 0x40};
 static const uint8_t micron_regs[][2] = {{0, 0x00}, {0, 0x03}, {0, 0x04}, {0, 0x20}, {0, 0x21},
