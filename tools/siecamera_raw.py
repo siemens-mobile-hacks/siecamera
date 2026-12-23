@@ -4,17 +4,16 @@
 
   siecamera_raw.py info  DUMP                       the dump's header and registers
   siecamera_raw.py render DUMP --out DIR            DUMP: a siecamera raw dump (SCAMRAW1)
-  siecamera_raw.py render RAW --width W --height H --out DIR    headerless bytes
+  siecamera_raw.py render RAW --width W --out DIR    headerless bytes
   siecamera_raw.py render BMP --from-bmp --out DIR  a 24-bit BMP saved by FW89 before the
         format fix (it read the frame as I420 with studio-range BT.601): the bytes it read are
         recovered by inverting that conversion, then rendered like a dump
   siecamera_raw.py unstripe PICTURE --out PNG       a BMP or JPEG FW89 saved with chroma stripes
         16 columns wide (2026-12-19 builds), with its colours put back (needs Pillow)
 
-Each interpretation is written as <format>-<width>.png: line420-cb/-cr (the CIF's format 2,
-either chroma first), i420, yv12, nv12, nv21, yuyv, uyvy, yvyu, vyuy, rgb565le, rgb565be and
-gray, at the frame's width and at 160, 176, 320, 352, 640 and 1280. Needs numpy; Pillow is not
-needed.
+Each interpretation is written as <format>-<width>.png: line420-cb/-cr (the CIF's format 2, either
+chroma first), i420, yv12, nv12, nv21, yuyv, uyvy, yvyu, vyuy, rgb565le, rgb565be and gray, at the
+frame's width and at 160, 176, 320, 352, 640 and 1280. Needs numpy, and Pillow for unstripe only.
 """
 import argparse
 import struct

@@ -92,8 +92,9 @@ struct siecamera_mode {
 };
 
 /* The stock's preview and still rows for a 1280 x 1024 sensor: 1280x1024, 640x480, 320x240,
-   and its recording row, 176x144 (row 6 of the stock's table), which the CIF writes in format 4,
-   whose layout is unknown: it is captured only raw (siecamera_capture, a dump). */
+   and its recording row, 176x144 (row 6 of the stock's table), which the CIF writes in format 4:
+   three planes, W x H and two of W x H / 4, the order of the samples in them unchecked. It is
+   captured only raw (siecamera_capture, a dump). */
 #define SIECAMERA_MODES 4
 extern const struct siecamera_mode siecamera_modes[SIECAMERA_MODES];
 
